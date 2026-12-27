@@ -145,6 +145,18 @@ export const AppLayout: React.FC = () => {
           })}
         </nav>
 
+        {/* Botón directo de descarga del APK Android en escritorio */}
+        <a
+          href="https://github.com/jhoames1-source/Fitness-Evolution/releases/latest/download/Fitness-Evolution.apk"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mt-3 w-full py-2.5 px-3 rounded-xl bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-500/30 text-emerald-300 font-bold text-xs flex items-center justify-center gap-2 transition-colors"
+          title="Descargar archivo instalable Fitness-Evolution.apk para celular Android"
+        >
+          <span>📲</span>
+          <span>Descargar APK Celular</span>
+        </a>
+
         {/* Tarjeta de usuario activo en sidebar */}
         <div className="pt-4 mt-3 border-t border-slate-800 flex items-center justify-between gap-2">
           <button
@@ -302,16 +314,28 @@ export const AppLayout: React.FC = () => {
               })}
             </div>
 
-            <button
-              onClick={() => {
-                setIsMobileDrawerOpen(false);
-                setIsMayaOpen(true);
-              }}
-              className="w-full py-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg"
-            >
-              <span>🤖</span>
-              <span>Consultar a Copiloto Táctico Maya IA</span>
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                onClick={() => {
+                  setIsMobileDrawerOpen(false);
+                  setIsMayaOpen(true);
+                }}
+                className="w-full py-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg"
+              >
+                <span>🤖</span>
+                <span>Consultar a Maya IA</span>
+              </button>
+
+              <a
+                href="https://github.com/jhoames1-source/Fitness-Evolution/releases/latest/download/Fitness-Evolution.apk"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full py-3 rounded-2xl bg-slate-800 border border-emerald-500/40 text-emerald-300 font-extrabold text-xs flex items-center justify-center gap-2 shadow"
+              >
+                <span>📲</span>
+                <span>Descargar APK Android</span>
+              </a>
+            </div>
           </div>
         </div>
       )}

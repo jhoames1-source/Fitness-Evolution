@@ -644,9 +644,9 @@ export const TodayDashboard: React.FC = () => {
           </button>
           <button
             onClick={() => setActiveTab('progress')}
-            className="py-3 px-3 bg-slate-800/70 border border-slate-700 hover:border-emerald-500/40 text-white font-semibold text-xs rounded-xl flex items-center justify-center gap-2 transition-colors"
+            className="py-3 px-3 bg-gradient-to-r from-cyan-950 to-slate-900 border border-cyan-500/40 hover:border-cyan-400 text-cyan-300 font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition-colors"
           >
-            <span>📈</span> Peso y Medidas
+            <span>📊</span> Avance Semanal
           </button>
         </div>
       </div>

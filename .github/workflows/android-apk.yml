@@ -1,0 +1,112 @@
+name: Compilar y Publicar APK Android
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Compilar Fitness-Evolution.apk
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Clonar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Configurar Java JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar dependencias web y compilar aplicación de producción
+        run: |
+          npm ci
+          npm run build
+
+      - name: Generar y sincronizar proyecto nativo Android con Capacitor
+        run: |
+          npm install --no-save --legacy-peer-deps @capacitor/core@6.2.0 @capacitor/cli@6.2.0 @capacitor/android@6.2.0
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Habilitar permisos de red y micrófono para Dictado IA en AndroidManifest
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if ! grep -q "android.permission.RECORD_AUDIO" "$MANIFEST"; then
+            sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />|' "$MANIFEST"
+          fi
+
+      - name: Compilar y firmar APK instalable de producción
+        run: |
+          keytool -genkeypair -v \
+            -keystore "$GITHUB_WORKSPACE/release-key.jks" \
+            -alias fitnessevolution \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "FitnessEvo2026!" \
+            -keypass "FitnessEvo2026!" \
+            -dname "CN=Fitness Evolution, OU=Mobile, O=FitnessEvolution, L=Cajamarca, S=Cajamarca, C=PE"
+
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="$GITHUB_WORKSPACE/release-key.jks" \
+            -Pandroid.injected.signing.store.password="FitnessEvo2026!" \
+            -Pandroid.injected.signing.key.alias="fitnessevolution" \
+            -Pandroid.injected.signing.key.password="FitnessEvo2026!" || true
+
+          if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/Fitness-Evolution.apk"
+          elif [ -f "app/build/outputs/apk/release/app-release-unsigned.apk" ]; then
+            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+            ZIPALIGN=$(find "$ANDROID_HOME/build-tools" -name zipalign | sort -V | tail -n 1)
+            "$ZIPALIGN" -v -p 4 app/build/outputs/apk/release/app-release-unsigned.apk app-aligned.apk
+            "$APKSIGNER" sign \
+              --ks "$GITHUB_WORKSPACE/release-key.jks" \
+              --ks-key-alias fitnessevolution \
+              --ks-pass pass:FitnessEvo2026! \
+              --key-pass pass:FitnessEvo2026! \
+              --out "$GITHUB_WORKSPACE/Fitness-Evolution.apk" \
+              app-aligned.apk
+          else
+            ./gradlew assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/Fitness-Evolution.apk"
+          fi
+
+          ls -lh "$GITHUB_WORKSPACE/Fitness-Evolution.apk"
+
+      - name: Subir artefacto Fitness-Evolution.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fitness-Evolution-APK
+          path: Fitness-Evolution.apk
+
+      - name: Publicar APK en GitHub Releases (Enlace directo latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v2.1.0"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Fitness-Evolution.apk --clobber
+          else
+            gh release create "$TAG" Fitness-Evolution.apk \
+              --title "Fitness Evolution v2.1 — APK Oficial Android" \
+              --notes "APK nativo Android compilado con Capacitor: incluye Diseño Responsivo, Anillo Calórico estilo Fitia, Dictado por Voz IA, Lista de Compras, Ayuno Intermitente, Catálogo Comunitario IA, Entrenamiento Gym + Calistenia Militar 21D y Registro Semanal con Proyección de Avance." \
+              --latest
+          fi

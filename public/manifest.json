@@ -1,6 +1,6 @@
 {
-  "short_name": "Evolution",
-  "name": "Fitness Evolution",
+  "short_name": "FitnessEvo",
+  "name": "Fitness Evolution — Nutrición IA & Entreno",
   "icons": [
     {
       "src": "favicon.svg",
@@ -10,11 +10,11 @@
     }
   ],
   "start_url": "./index.html",
-  "background_color": "#020617",
-  "theme_color": "#020617",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
   "display": "standalone",
   "orientation": "portrait-primary",
   "scope": "./",
   "lang": "es",
-  "description": "Planificador, entrenador y seguimiento nutricional multiusuario y local-first."
+  "description": "Nutrición inteligente estilo Fitia, voz IA, lista de compras, ayuno, gimnasio, calistenia militar y registro semanal."
 }
