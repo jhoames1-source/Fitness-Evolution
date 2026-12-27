@@ -8,11 +8,17 @@ interface MayaAssistantModalProps {
 }
 
 export const MayaAssistantModal: React.FC<MayaAssistantModalProps> = ({ isOpen, onClose }) => {
-  const { profile, goal } = useApp();
+  const { profile, goal, db } = useApp();
   const [apiKey, setApiKey] = useState<string>(() => localStorage.getItem('fe_gemini_api_key') || '');
   const [showConfig, setShowConfig] = useState(false);
   const [inputMessage, setInputMessage] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const [liveTelemetry, setLiveTelemetry] = useState({
+    consumedKcal: 0,
+    consumedProtein: 0,
+    waterGlasses: 0,
+    routineTitle: 'Plan American Line & Calistenia Militar',
+  });
 
   // Historial de mensajes de Maya
   const [messages, setMessages] = useState<MayaMessage[]>(() => {
@@ -41,9 +47,40 @@ export const MayaAssistantModal: React.FC<MayaAssistantModalProps> = ({ isOpen, 
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  // Sincronizar telemetría real desde Dexie cada vez que se abre Maya
+  useEffect(() => {
+    if (!isOpen) return;
+    const todayStr = new Date().toISOString().slice(0, 10);
+    (async () => {
+      try {
+        const [fLogs, wLogs, plans] = await Promise.all([
+          db.foodLogs.where('date').equals(todayStr).toArray(),
+          db.waterLogs.where('date').equals(todayStr).toArray(),
+          db.workoutPlans.toArray(),
+        ]);
+        const validFoods = fLogs.filter((x) => !x.deletedAt);
+        const validWater = wLogs.filter((x) => !x.deletedAt);
+        const activePlan = plans.find((p) => p.active && !p.deletedAt);
+
+        const kcal = Math.round(validFoods.reduce((acc, f) => acc + f.nutrients.kcal, 0));
+        const prot = Math.round(validFoods.reduce((acc, f) => acc + f.nutrients.proteinG, 0));
+        const waterMl = validWater.reduce((acc, w) => acc + w.amountMl, 0);
+
+        setLiveTelemetry({
+          consumedKcal: kcal,
+          consumedProtein: prot,
+          waterGlasses: Math.round(waterMl / 250),
+          routineTitle: activePlan?.name || 'Plan American Line Optimizado + Calistenia 21D',
+        });
+      } catch (err) {
+        console.warn('Error leyendo telemetría de Maya:', err);
+      }
+    })();
+  }, [isOpen, db]);
+
   if (!isOpen) return null;
 
-  // Contexto del usuario extraído de AppContext
+  // Contexto real en vivo extraído de la base local del usuario
   const userContext: MayaUserContext = {
     userName: profile?.firstName || 'Operador',
     weightKg: profile?.initialWeightKg || 70,
@@ -51,11 +88,11 @@ export const MayaAssistantModal: React.FC<MayaAssistantModalProps> = ({ isOpen, 
     goalType: goal?.primary || 'Definición / Recomposición',
     dailyKcalTarget: goal?.planCalories || 2100,
     dailyProteinTarget: goal?.proteinG || 140,
-    consumedKcalToday: 1250, // Conectado a logs de nutrición
-    consumedProteinToday: 85,
-    currentRoutineTitle: 'Desafío 21 Días: Calistenia Militar',
-    waterGlassesToday: 5,
-    sleepHoursToday: 7.5,
+    consumedKcalToday: liveTelemetry.consumedKcal,
+    consumedProteinToday: liveTelemetry.consumedProtein,
+    currentRoutineTitle: liveTelemetry.routineTitle,
+    waterGlassesToday: liveTelemetry.waterGlasses,
+    sleepHoursToday: profile?.avgSleepHours || 7.5,
   };
 
   const handleSend = async (textToSend?: string) => {
@@ -109,8 +146,8 @@ export const MayaAssistantModal: React.FC<MayaAssistantModalProps> = ({ isOpen, 
   ];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 md:p-6 bg-black/80 backdrop-blur-md animate-fade-in">
-      <div className="bg-slate-900 border border-emerald-500/30 rounded-3xl w-full max-w-2xl h-[90vh] max-h-[750px] flex flex-col shadow-2xl overflow-hidden relative">
+    <div className="fe-modal-backdrop animate-fade-in">
+      <div className="bg-slate-900 border-t sm:border border-emerald-500/30 rounded-t-3xl sm:rounded-3xl w-full max-w-2xl h-[92dvh] sm:h-[88vh] max-h-[760px] flex flex-col shadow-2xl overflow-hidden relative pb-safe">
         {/* Cabecera Estilo HUD Militar */}
         <div className="px-5 py-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -179,8 +216,8 @@ export const MayaAssistantModal: React.FC<MayaAssistantModalProps> = ({ isOpen, 
           </div>
         )}
 
-        {/* Barra de Telemetría Táctica en Vivo */}
-        <div className="grid grid-cols-4 bg-slate-950/70 border-b border-slate-800 px-4 py-2 text-[11px] font-mono">
+        {/* Barra de Telemetría Táctica en Vivo (2x2 en móvil pequeño, 4 columnas en sm+) */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-y-1.5 gap-x-3 bg-slate-950/70 border-b border-slate-800 px-4 py-2.5 text-[11px] font-mono">
           <div>
             <span className="text-slate-500 block text-[9px]">CALORÍAS</span>
             <span className="text-white font-bold">{userContext.consumedKcalToday} / {userContext.dailyKcalTarget}</span>

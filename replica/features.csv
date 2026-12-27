@@ -1,0 +1,23 @@
+feature,area,priority,original,clone,notes
+Anillo calorico diario con balance consumido vs restante,dashboard,must,yes,yes,Incluye calorias base + quemadas por pasos y entreno
+Desglose en vivo de Proteinas Carbohidratos Grasas y Fibra,nutrition,must,yes,yes,Barras de progreso con metas en gramos y porcentajes
+Puntaje nutricional diario (0-100) de calidad y adherencia,nutrition,should,yes,yes,Evalua cumplimiento calorico proteico fibra e hidratacion
+Registro de comidas por bloques (Desayuno Almuerzo Cena Snack),nutrition,must,yes,yes,Soporta eliminacion e intercambio inteligente en 1 clic
+Buscador inteligente con medidas caseras y catalogo peruano/andino,nutrition,must,yes,yes,Incluye 95+ alimentos del Excel CENAN y despensa Cajamarca/Celendin
+Registro por Voz y Lenguaje Natural con IA sin muro de pago,nutrition,must,yes,yes,Web Speech API + parser semantico de cantidades y porciones caseras
+Evaluacion nutricional de plato por Fotografia con edicion de gramos,nutrition,must,yes,yes,Deteccion visual + ajuste interactivo por ingrediente
+Creacion de nuevos alimentos con autocompletado IA de macros,nutrition,must,yes,yes,Reconocimiento instantaneo CENAN/USDA con frutas platos y suplementos
+Intercambio inteligente equivalente de alimentos (Smart Swap),nutrition,must,yes,yes,Recalcula gramos automaticamente para mantener calorias y macros
+Planificador automatico de menu semanal por estilo de dieta,nutrition,must,yes,yes,Soporta Balanceada Alta Proteina Low-Carb Keto y Andina
+Lista de compras semanal automatica organizada por categorias,nutrition,must,yes,yes,Consolida cantidades exactas para 3 5 o 7 dias con checklist y exportacion
+Temporizador de Ayuno Intermitente (16:8 14:10 18:6 12:12),fasting,should,yes,yes,Muestra progreso ventana de alimentacion y etapa metabolica actual
+Seguimiento de hidratacion rapida por vasos y mililitros,tracking,must,yes,yes,Meta dinamica segun peso corporal y actividad
+Registro de caminata diaria dual en pasos y kilometros,tracking,must,no,yes,Mejora propia: conversion simultanea pasos/km con impacto energetico
+Catalogo Comunitario Colaborativo IA con sincronizacion y votos,community,must,no,yes,Mejora propia: BroadcastChannel + IndexedDB compartida + Supabase Cloud
+Entrenamiento adaptativo de Gimnasio con series dinamicas (+/-),training,must,no,yes,Mejora propia: fusiona Gym Fitness Workout + American Line con nutricion
+Desafio 21 dias de Calistenia Militar integrado,training,must,no,yes,Mejora propia: progresion completa sin equipo dentro de la misma plataforma
+Sustitucion biomecanica de ejercicios por dolor articular o equipo,training,must,no,yes,Mejora propia: alternativas seguras para rodilla hombro lumbar o maquina ocupada
+Temporizador tactico HIIT Tabata con sintesis de audio Web Audio,timer,should,no,yes,Mejora propia: alertas acusticas de preparacion trabajo y descanso
+Coach IA Maya conectado a telemetria real de nutricion agua y entreno,coach,must,yes,yes,Sin paywall: lee calorias y proteina reales consumidas hoy en Dexie
+Soporte completo de Tema Oscuro y Tema Claro con contraste WCAG AA,design,should,yes,yes,Variables semanticas aplicadas en toda la interfaz
+Acceso 100% libre sin paywalls ni cobros sorpresa en funciones IA,entrepreneur,must,no,yes,Resuelve la queja #1 de usuarios de Fitia en App Store y Google Play

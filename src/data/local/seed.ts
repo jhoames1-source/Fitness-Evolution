@@ -22,10 +22,10 @@ export async function seedDemoUser(userId = DEMO_USER_1_ID): Promise<void> {
   const now = new Date().toISOString();
   const todayStr = now.slice(0, 10);
 
-  // 1. Perfil
+  // 1. Perfil (usar siempre el userId solicitado como clave primaria de la base aislada)
   await db.profiles.put({
-    id: u.id,
-    userId: u.id,
+    id: userId,
+    userId,
     firstName: u.firstName,
     lastName: u.lastName,
     birthDate: u.birthDate,
@@ -49,7 +49,7 @@ export async function seedDemoUser(userId = DEMO_USER_1_ID): Promise<void> {
   // 2. Preferencias
   await db.preferences.put({
     id: crypto.randomUUID(),
-    userId: u.id,
+    userId,
     theme: 'dark',
     dislikedFoodIds: [],
     unavailableFoodIds: [],
@@ -92,7 +92,7 @@ export async function seedDemoUser(userId = DEMO_USER_1_ID): Promise<void> {
   const goalId = crypto.randomUUID();
   await db.goals.put({
     id: goalId,
-    userId: u.id,
+    userId,
     primary: u.primaryGoal,
     secondary: [...u.secondaryGoals],
     startWeightKg: u.initialWeightKg,
@@ -116,7 +116,7 @@ export async function seedDemoUser(userId = DEMO_USER_1_ID): Promise<void> {
   // 4. Peso inicial
   await db.weightLogs.put({
     id: crypto.randomUUID(),
-    userId: u.id,
+    userId,
     date: u.startDate,
     time: '07:30',
     weightKg: u.initialWeightKg,
@@ -216,37 +216,47 @@ export async function seedDemoUser(userId = DEMO_USER_1_ID): Promise<void> {
     version: 1,
   });
 
-  // Comida de desayuno de muestra
-  const egg = FOODS.find((f) => f.id === 'huevo_sancochado')!;
-  const oats = FOODS.find((f) => f.id === 'avena')!;
-  await db.foodLogs.put({
-    id: crypto.randomUUID(),
-    userId: u.id,
-    date: todayStr,
-    slot: 'breakfast',
-    foodId: egg.id,
-    foodName: egg.name,
-    amount: 100,
-    unit: 'g',
-    nutrients: nutrientsFor(egg, 100),
-    createdAt: now,
-    updatedAt: now,
-    deletedAt: null,
-    version: 1,
-  });
-  await db.foodLogs.put({
-    id: crypto.randomUUID(),
-    userId: u.id,
-    date: todayStr,
-    slot: 'breakfast',
-    foodId: oats.id,
-    foodName: oats.name,
-    amount: 40,
-    unit: 'g',
-    nutrients: nutrientsFor(oats, 40),
-    createdAt: now,
-    updatedAt: now,
-    deletedAt: null,
-    version: 1,
-  });
+  // Comida de desayuno de muestra (con verificación segura de existencia en catálogo)
+  const egg =
+    FOODS.find((f) => f.id === 'huevo_cocido_sancochado') ??
+    FOODS.find((f) => f.id === 'huevo_frito');
+  const oats =
+    FOODS.find((f) => f.id === 'avena_salvado') ??
+    FOODS.find((f) => f.id === 'pan_integral');
+
+  if (egg) {
+    await db.foodLogs.put({
+      id: crypto.randomUUID(),
+      userId,
+      date: todayStr,
+      slot: 'breakfast',
+      foodId: egg.id,
+      foodName: egg.name,
+      amount: 100,
+      unit: egg.unit,
+      nutrients: nutrientsFor(egg, 100),
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+      version: 1,
+    });
+  }
+
+  if (oats) {
+    await db.foodLogs.put({
+      id: crypto.randomUUID(),
+      userId,
+      date: todayStr,
+      slot: 'breakfast',
+      foodId: oats.id,
+      foodName: oats.name,
+      amount: 40,
+      unit: oats.unit,
+      nutrients: nutrientsFor(oats, 40),
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+      version: 1,
+    });
+  }
 }

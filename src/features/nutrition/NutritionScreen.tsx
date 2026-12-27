@@ -1,8 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../app/AppContext';
 import { FOODS } from '../../seed-content/foods';
-import { nutrientsFor } from '../../domain/nutrition/nutrients';
-import { generateWeeklyMenu, WeeklyMenuProposal } from '../../domain/nutrition/generator';
+import { nutrientsFor, sumNutrients } from '../../domain/nutrition/nutrients';
+import {
+  generateWeeklyMenu,
+  WeeklyMenuProposal,
+  DietStyle,
+  DIET_STYLE_LABELS,
+  DayMenuProposal,
+} from '../../domain/nutrition/generator';
 import {
   analyzeMealPhoto,
   PlatePhotoAnalysisResult,
@@ -18,6 +24,26 @@ import {
   CommunityFoodItem,
   communityItemToFood,
 } from '../../domain/nutrition/community-catalog';
+import {
+  findSmartFoodSwaps,
+  SmartFoodSwapOption,
+  SwapMatchMode,
+} from '../../domain/nutrition/food-swap';
+import {
+  buildSmartGroceryList,
+  formatGroceryListForShare,
+} from '../../domain/nutrition/grocery-list';
+import {
+  evaluateFastingStatus,
+  FASTING_PROTOCOLS,
+  METABOLIC_STAGES,
+  FastingState,
+  FastingProtocolId,
+} from '../../domain/nutrition/fasting';
+import {
+  parseNaturalMealInput,
+  NaturalMealParseResult,
+} from '../../domain/nutrition/voice-text-logger';
 import type { CustomFoodRecord, FoodLogRecord } from '../../data/local/schema';
 import {
   Food,
@@ -28,7 +54,8 @@ import {
 } from '../../domain/nutrition/types';
 
 export const NutritionScreen: React.FC = () => {
-  const { profile, goal, db } = useApp();
+  const { profile, goal, db, activeUserId } = useApp();
+  const effectiveUserId = profile?.id || activeUserId || 'demo-user-1';
   const todayStr = new Date().toISOString().slice(0, 10);
 
   const [foodLogs, setFoodLogs] = useState<FoodLogRecord[]>([]);
@@ -46,7 +73,13 @@ export const NutritionScreen: React.FC = () => {
     'all' | 'popular' | 'protein' | 'carbs' | 'vegetables' | 'dairy' | 'cajamarca' | 'community'
   >('popular');
   const [activeTab, setActiveTab] = useState<
-    'today' | 'weekly_plan' | 'sierra_catalog' | 'custom_foods' | 'community_catalog'
+    | 'today'
+    | 'weekly_plan'
+    | 'grocery_list'
+    | 'fasting'
+    | 'sierra_catalog'
+    | 'custom_foods'
+    | 'community_catalog'
   >('today');
 
   // Estados para creación y reconocimiento de alimentos con IA
@@ -55,8 +88,35 @@ export const NutritionScreen: React.FC = () => {
   const [isAiAnalyzingFood, setIsAiAnalyzingFood] = useState(false);
   const [aiEstimate, setAiEstimate] = useState<FoodEstimateResult | null>(null);
   const [aiFoodSuccessMsg, setAiFoodSuccessMsg] = useState<string | null>(null);
+  const [aiFoodErrorMsg, setAiFoodErrorMsg] = useState<string | null>(null);
+  const [isSavingCustomFood, setIsSavingCustomFood] = useState(false);
   const [formShareWithCommunity, setFormShareWithCommunity] = useState(true);
   const [formContributorName, setFormContributorName] = useState('');
+
+  // Estados estilo Fitia: Dictado por Voz y Lenguaje Natural IA
+  const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
+  const [voiceTextQuery, setVoiceTextQuery] = useState('');
+  const [voiceSlot, setVoiceSlot] = useState<MealSlot>('breakfast');
+  const [isListeningMic, setIsListeningMic] = useState(false);
+  const [voiceParsedResult, setVoiceParsedResult] = useState<NaturalMealParseResult | null>(null);
+  const speechRecRef = useRef<any>(null);
+
+  // Estados estilo Fitia: Intercambio Equivalente de Alimentos (Smart Swap)
+  const [swapTargetLog, setSwapTargetLog] = useState<FoodLogRecord | null>(null);
+  const [swapMode, setSwapMode] = useState<SwapMatchMode>('isocaloric');
+
+  // Estados estilo Fitia: Estilo Dietético, Lista de Compras y Ayuno Intermitente
+  const [dietStyle, setDietStyle] = useState<DietStyle>('balanced');
+  const [groceryDays, setGroceryDays] = useState<3 | 5 | 7>(7);
+  const [checkedGroceryIds, setCheckedGroceryIds] = useState<string[]>([]);
+  const [groceryCopiedMsg, setGroceryCopiedMsg] = useState<string | null>(null);
+  const [fastingState, setFastingState] = useState<FastingState>({
+    protocol: '16:8',
+    isActive: false,
+    startedAt: null,
+    completedFasts: 0,
+  });
+  const [fastingNowTick, setFastingNowTick] = useState<number>(() => Date.now());
 
   // Modal para importar y exportar catálogo comunitario
   const [isExportImportModalOpen, setIsExportImportModalOpen] = useState(false);
@@ -95,13 +155,11 @@ export const NutritionScreen: React.FC = () => {
   const [weeklyMenu, setWeeklyMenu] = useState<WeeklyMenuProposal | null>(null);
 
   const loadLogs = async () => {
-    if (!profile) return;
     const logs = await db.foodLogs.where('date').equals(todayStr).toArray();
     setFoodLogs(logs.filter((x) => !x.deletedAt));
   };
 
   const loadCustomFoods = async () => {
-    if (!profile) return;
     const list = await db.customFoods.toArray();
     setCustomFoods(list.filter((x) => !x.deletedAt));
   };
@@ -117,23 +175,32 @@ export const NutritionScreen: React.FC = () => {
 
   // Catálogo unificado: Alimentos base + Alimentos personalizados del usuario + Catálogo Comunitario IA
   const allFoods: Food[] = useMemo(() => {
-    const customAsFoods: Food[] = customFoods.map((cf) => ({
-      id: cf.id,
-      name: cf.name,
-      category: (cf.category as FoodCategory) || 'dishes',
-      unit: cf.unit || 'g',
-      per100: cf.per100,
-      servings: cf.servings?.length
-        ? cf.servings
-        : [{ label: `1 porción (${cf.unit || 'g'})`, amount: 100 }],
-      source: (cf.source as any) || 'estimado',
-      tags: ['usuario', 'ia_custom', ...(cf.tags || [])],
-      notes: cf.notes,
-    }));
+    const communityNameSet = new Set(communityFoods.map((cf) => cf.name.toLowerCase().trim()));
+
+    const customAsFoods: Food[] = customFoods.map((cf) => {
+      const alsoInCommunity = communityNameSet.has(cf.name.toLowerCase().trim());
+      return {
+        id: cf.id,
+        name: cf.name,
+        category: (cf.category as FoodCategory) || 'dishes',
+        unit: cf.unit || 'g',
+        per100: cf.per100,
+        servings: cf.servings?.length
+          ? cf.servings
+          : [{ label: `1 porción (${cf.unit || 'g'})`, amount: 100 }],
+        source: (cf.source as any) || 'estimado',
+        tags: [
+          'usuario',
+          'ia_custom',
+          ...(alsoInCommunity ? ['comunidad'] : []),
+          ...(cf.tags || []),
+        ],
+        notes: cf.notes,
+      };
+    });
 
     const communityAsFoods: Food[] = communityFoods.map(communityItemToFood);
 
-    // Los alimentos personalizados del usuario prevalecen sobre los comunitarios si tienen el mismo nombre
     const userFoodNames = new Set(customAsFoods.map((f) => f.name.toLowerCase().trim()));
     const filteredCommunity = communityAsFoods.filter(
       (cf) => !userFoodNames.has(cf.name.toLowerCase().trim())
@@ -147,6 +214,22 @@ export const NutritionScreen: React.FC = () => {
     loadCustomFoods();
     loadCommunityFoods();
 
+    // Cargar estado persistido de ayuno, estilo dietético y lista de compras
+    (async () => {
+      try {
+        const [fastMeta, groceryMeta, styleMeta] = await Promise.all([
+          db.meta.get('fasting_state'),
+          db.meta.get('grocery_checked_ids'),
+          db.meta.get('diet_style'),
+        ]);
+        if (fastMeta?.value) setFastingState(JSON.parse(fastMeta.value));
+        if (groceryMeta?.value) setCheckedGroceryIds(JSON.parse(groceryMeta.value));
+        if (styleMeta?.value) setDietStyle(styleMeta.value as DietStyle);
+      } catch {
+        // continuar con valores por defecto
+      }
+    })();
+
     // Sincronización en segundo plano con la nube
     CommunityCatalogService.syncWithCloud().then((res) => {
       if (res.synced > 0) {
@@ -159,24 +242,35 @@ export const NutritionScreen: React.FC = () => {
       loadCommunityFoods();
     });
 
-    if (goal) {
-      const menu = generateWeeklyMenu({
-        targetCalories: goal.planCalories,
-        targetProteinG: goal.proteinG,
-        targetCarbsG: goal.carbsG,
-        targetFatG: goal.fatG,
-        availableFoods: allFoods.length > 0 ? allFoods : FOODS,
-      });
-      setWeeklyMenu(menu);
-    }
-
     return () => {
       unsubscribeCommunity();
     };
-  }, [profile, goal, db, customFoods.length, communityFoods.length]);
+  }, [profile, db]);
+
+  // Regenerar menú semanal al cambiar estilo de dieta, meta o catálogo
+  useEffect(() => {
+    const targetCalories = goal?.planCalories ?? 1850;
+    const targetProteinG = goal?.proteinG ?? 150;
+    const targetCarbsG = goal?.carbsG ?? 180;
+    const targetFatG = goal?.fatG ?? 55;
+    const menu = generateWeeklyMenu({
+      targetCalories,
+      targetProteinG,
+      targetCarbsG,
+      targetFatG,
+      dietStyle,
+      availableFoods: allFoods.length > 0 ? allFoods : FOODS,
+    });
+    setWeeklyMenu(menu);
+  }, [goal, dietStyle, allFoods.length]);
+
+  useEffect(() => {
+    if (!fastingState.isActive) return;
+    const timer = window.setInterval(() => setFastingNowTick(Date.now()), 5000);
+    return () => window.clearInterval(timer);
+  }, [fastingState.isActive]);
 
   const handleSaveMeal = async () => {
-    if (!profile) return;
     const food = allFoods.find((f) => f.id === selectedFoodId);
     if (!food) return;
 
@@ -188,7 +282,7 @@ export const NutritionScreen: React.FC = () => {
 
     await db.foodLogs.put({
       id: crypto.randomUUID(),
-      userId: profile.id,
+      userId: effectiveUserId,
       date: todayStr,
       slot: selectedSlot,
       foodId: food.id,
@@ -204,6 +298,199 @@ export const NutritionScreen: React.FC = () => {
 
     await loadLogs();
     setIsModalOpen(false);
+  };
+
+  // Eliminar un alimento registrado en el día
+  const handleDeleteFoodLog = async (logId: string) => {
+    const existing = await db.foodLogs.get(logId);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    await db.foodLogs.put({
+      ...existing,
+      deletedAt: now,
+      updatedAt: now,
+    });
+    await loadLogs();
+  };
+
+  // Aplicar Intercambio Equivalente (Smart Swap) sobre un registro del día
+  const handleApplySmartSwap = async (option: SmartFoodSwapOption) => {
+    if (!swapTargetLog) return;
+    const now = new Date().toISOString();
+    await db.foodLogs.put({
+      ...swapTargetLog,
+      foodId: option.food.id,
+      foodName: option.food.name,
+      amount: option.suggestedAmount,
+      unit: option.unit,
+      nutrients: option.nutrients,
+      updatedAt: now,
+      version: (swapTargetLog.version || 1) + 1,
+    });
+    setSwapTargetLog(null);
+    await loadLogs();
+  };
+
+  // Dictado por Voz (Web Speech API) + Parser Natural IA
+  const handleAnalyzeNaturalVoiceOrText = (textOverride?: string) => {
+    const txt = (textOverride ?? voiceTextQuery).trim();
+    if (!txt) {
+      setVoiceParsedResult(null);
+      return;
+    }
+    const parsed = parseNaturalMealInput(txt, allFoods);
+    setVoiceParsedResult(parsed);
+  };
+
+  const handleToggleMicDictation = () => {
+    const SpeechRec =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      alert('Tu navegador no soporta dictado directo por micrófono. Puedes escribir la frase natural en el recuadro y la IA la procesará igual.');
+      return;
+    }
+    if (isListeningMic && speechRecRef.current) {
+      speechRecRef.current.stop();
+      setIsListeningMic(false);
+      return;
+    }
+
+    const rec = new SpeechRec();
+    rec.lang = 'es-PE';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+
+    rec.onstart = () => setIsListeningMic(true);
+    rec.onend = () => setIsListeningMic(false);
+    rec.onerror = () => setIsListeningMic(false);
+    rec.onresult = (event: any) => {
+      const spoken = event.results?.[0]?.[0]?.transcript || '';
+      if (spoken) {
+        const nextText = voiceTextQuery ? `${voiceTextQuery}, ${spoken}` : spoken;
+        setVoiceTextQuery(nextText);
+        handleAnalyzeNaturalVoiceOrText(nextText);
+      }
+    };
+
+    speechRecRef.current = rec;
+    rec.start();
+  };
+
+  const handleUpdateVoiceItemAmount = (idx: number, newAmt: number) => {
+    if (!voiceParsedResult) return;
+    const clamped = Math.max(5, Math.min(1200, newAmt || 5));
+    const nextItems = voiceParsedResult.items.map((it, i) => {
+      if (i !== idx) return it;
+      return {
+        ...it,
+        amount: clamped,
+        nutrients: nutrientsFor(it.food, clamped),
+      };
+    });
+    setVoiceParsedResult({
+      ...voiceParsedResult,
+      items: nextItems,
+      totalNutrients: sumNutrients(nextItems.map((x) => x.nutrients)),
+    });
+  };
+
+  const handleConfirmVoiceItems = async () => {
+    if (!voiceParsedResult || voiceParsedResult.items.length === 0) return;
+    const now = new Date().toISOString();
+    for (const item of voiceParsedResult.items) {
+      await db.foodLogs.put({
+        id: crypto.randomUUID(),
+        userId: effectiveUserId,
+        date: todayStr,
+        slot: voiceSlot,
+        foodId: item.food.id,
+        foodName: item.food.name,
+        amount: item.amount,
+        unit: item.unit,
+        nutrients: item.nutrients,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+        version: 1,
+      });
+    }
+    await loadLogs();
+    setIsVoiceModalOpen(false);
+    setVoiceTextQuery('');
+    setVoiceParsedResult(null);
+  };
+
+  // Cambiar estilo de dieta del plan semanal
+  const handleSelectDietStyle = async (style: DietStyle) => {
+    setDietStyle(style);
+    await db.meta.put({ key: 'diet_style', value: style });
+  };
+
+  // Copiar un día completo del menú semanal al registro de Hoy
+  const handleCopyMenuDayToToday = async (day: DayMenuProposal) => {
+    const now = new Date().toISOString();
+    for (const meal of day.meals) {
+      for (const item of meal.items) {
+        await db.foodLogs.put({
+          id: crypto.randomUUID(),
+          userId: effectiveUserId,
+          date: todayStr,
+          slot: meal.slot,
+          foodId: item.foodId,
+          foodName: item.foodName,
+          amount: item.amount,
+          unit: item.unit,
+          nutrients: item.nutrients,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+          version: 1,
+        });
+      }
+    }
+    await loadLogs();
+    setActiveTab('today');
+  };
+
+  // Lista de compras interactiva
+  const handleToggleGroceryItem = async (foodId: string) => {
+    const exists = checkedGroceryIds.includes(foodId);
+    const next = exists
+      ? checkedGroceryIds.filter((x) => x !== foodId)
+      : [...checkedGroceryIds, foodId];
+    setCheckedGroceryIds(next);
+    await db.meta.put({ key: 'grocery_checked_ids', value: JSON.stringify(next) });
+  };
+
+  const handleClearGroceryChecks = async () => {
+    setCheckedGroceryIds([]);
+    await db.meta.put({ key: 'grocery_checked_ids', value: '[]' });
+  };
+
+  // Control de Ayuno Intermitente
+  const handleToggleFasting = async () => {
+    const evalFast = evaluateFastingStatus(fastingState);
+    const next: FastingState = fastingState.isActive
+      ? {
+          ...fastingState,
+          isActive: false,
+          startedAt: null,
+          completedFasts: fastingState.completedFasts + (evalFast.goalCompleted ? 1 : 0),
+        }
+      : {
+          ...fastingState,
+          isActive: true,
+          startedAt: new Date().toISOString(),
+        };
+    setFastingState(next);
+    setFastingNowTick(Date.now());
+    await db.meta.put({ key: 'fasting_state', value: JSON.stringify(next) });
+  };
+
+  const handleSelectFastingProtocol = async (protocol: FastingProtocolId) => {
+    const next: FastingState = { ...fastingState, protocol };
+    setFastingState(next);
+    await db.meta.put({ key: 'fasting_state', value: JSON.stringify(next) });
   };
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -285,13 +572,13 @@ export const NutritionScreen: React.FC = () => {
   };
 
   const handleConfirmPhotoAnalysis = async () => {
-    if (!profile || !photoAnalysisResult) return;
+    if (!photoAnalysisResult) return;
     const now = new Date().toISOString();
 
     for (const comp of photoAnalysisResult.components) {
       await db.foodLogs.put({
         id: crypto.randomUUID(),
-        userId: profile.id,
+        userId: effectiveUserId,
         date: todayStr,
         slot: photoAnalysisResult.suggestedSlot,
         foodId: `photo_detected_${comp.name.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
@@ -353,85 +640,111 @@ export const NutritionScreen: React.FC = () => {
     }
   };
 
-  // Guardar alimento en Dexie customFoods y opcionalmente en el consumo de hoy
+  // Guardar alimento en Dexie customFoods, publicar en Comunidad IA y opcionalmente registrar hoy
   const handleSaveCustomFood = async () => {
-    if (!profile) return;
-    if (!formName.trim()) return;
+    const finalName = (formName.trim() || aiFoodQuery.trim());
+    if (!finalName) {
+      setAiFoodErrorMsg('Escribe el nombre del alimento antes de guardar.');
+      return;
+    }
 
-    const kcal = Math.max(0, Math.round(parseFloat(formKcal) || 0));
-    const proteinG = Math.max(0, parseFloat(formProteinG) || 0);
-    const carbsG = Math.max(0, parseFloat(formCarbsG) || 0);
-    const fatG = Math.max(0, parseFloat(formFatG) || 0);
-    const fiberG = Math.max(0, parseFloat(formFiberG) || 0);
-    const servingAmt = Math.max(1, parseFloat(formServingAmount) || 100);
+    setIsSavingCustomFood(true);
+    setAiFoodErrorMsg(null);
+    setAiFoodSuccessMsg(null);
 
-    const now = new Date().toISOString();
-    const newId = `custom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    try {
+      // Si el usuario escribió en el buscador IA pero no presionó "Calcular con IA", inferimos al vuelo
+      const autoEst = !formName.trim() && aiFoodQuery.trim() ? recognizeAndEstimateFood(finalName) : null;
 
-    const newRecord: CustomFoodRecord = {
-      id: newId,
-      userId: profile.id,
-      name: formName.trim(),
-      category: formCategory,
-      unit: formUnit,
-      per100: {
-        kcal,
-        proteinG,
-        carbsG,
-        fatG,
-        fiberG,
-      },
-      servings: [
-        {
-          label: formServingLabel.trim() || `1 porción (${servingAmt} ${formUnit})`,
-          amount: servingAmt,
+      const kcal = Math.max(0, Math.round(autoEst ? autoEst.per100.kcal : parseFloat(formKcal) || 0));
+      const proteinG = Math.max(0, autoEst ? autoEst.per100.proteinG : parseFloat(formProteinG) || 0);
+      const carbsG = Math.max(0, autoEst ? autoEst.per100.carbsG : parseFloat(formCarbsG) || 0);
+      const fatG = Math.max(0, autoEst ? autoEst.per100.fatG : parseFloat(formFatG) || 0);
+      const fiberG = Math.max(0, autoEst ? autoEst.per100.fiberG : parseFloat(formFiberG) || 0);
+      const servingAmt = Math.max(
+        1,
+        autoEst ? autoEst.defaultServingAmount : parseFloat(formServingAmount) || 100
+      );
+      const categoryToSave = autoEst ? autoEst.category : formCategory;
+      const unitToSave = autoEst ? autoEst.unit : formUnit;
+      const servingLabelToSave =
+        formServingLabel.trim() ||
+        autoEst?.defaultServingLabel ||
+        `1 porción (${servingAmt} ${unitToSave})`;
+      const notesToSave = formNotes.trim() || autoEst?.notes || '';
+
+      const now = new Date().toISOString();
+      const newId = `custom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+      const newRecord: CustomFoodRecord = {
+        id: newId,
+        userId: effectiveUserId,
+        name: finalName,
+        category: categoryToSave,
+        unit: unitToSave,
+        per100: {
+          kcal,
+          proteinG,
+          carbsG,
+          fatG,
+          fiberG,
         },
-      ],
-      tags: ['usuario', 'ia_custom', formCategory],
-      notes: formNotes.trim(),
-      source: 'estimado',
-      createdAt: now,
-      updatedAt: now,
-      deletedAt: null,
-      version: 1,
-    };
-
-    await db.customFoods.put(newRecord);
-    await loadCustomFoods();
-
-    if (formAlsoLogToday) {
-      const factor = servingAmt / 100;
-      await db.foodLogs.put({
-        id: crypto.randomUUID(),
-        userId: profile.id,
-        date: todayStr,
-        slot: formLogSlot,
-        foodId: newId,
-        foodName: formName.trim(),
-        amount: servingAmt,
-        unit: formUnit,
-        nutrients: {
-          kcal: Math.round(kcal * factor),
-          proteinG: parseFloat((proteinG * factor).toFixed(1)),
-          carbsG: parseFloat((carbsG * factor).toFixed(1)),
-          fatG: parseFloat((fatG * factor).toFixed(1)),
-          fiberG: parseFloat((fiberG * factor).toFixed(1)),
-        },
+        servings: [
+          {
+            label: servingLabelToSave,
+            amount: servingAmt,
+          },
+        ],
+        tags: [
+          'usuario',
+          'ia_custom',
+          categoryToSave,
+          ...(formShareWithCommunity ? ['comunidad'] : []),
+        ],
+        notes: notesToSave,
+        source: 'estimado',
         createdAt: now,
         updatedAt: now,
         deletedAt: null,
         version: 1,
-      });
-      await loadLogs();
-    }
+      };
 
-    // Compartir en el Catálogo Comunitario para que todos los usuarios lo encuentren
-    if (formShareWithCommunity) {
-      try {
-        await CommunityCatalogService.publishFood({
-          name: formName.trim(),
-          category: formCategory,
-          unit: formUnit,
+      await db.customFoods.put(newRecord);
+      await loadCustomFoods();
+
+      if (formAlsoLogToday) {
+        const factor = servingAmt / 100;
+        await db.foodLogs.put({
+          id: crypto.randomUUID(),
+          userId: effectiveUserId,
+          date: todayStr,
+          slot: formLogSlot,
+          foodId: newId,
+          foodName: finalName,
+          amount: servingAmt,
+          unit: unitToSave,
+          nutrients: {
+            kcal: Math.round(kcal * factor),
+            proteinG: parseFloat((proteinG * factor).toFixed(1)),
+            carbsG: parseFloat((carbsG * factor).toFixed(1)),
+            fatG: parseFloat((fatG * factor).toFixed(1)),
+            fiberG: parseFloat((fiberG * factor).toFixed(1)),
+          },
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+          version: 1,
+        });
+        await loadLogs();
+      }
+
+      // Compartir en el Catálogo Comunitario para que todos los usuarios lo encuentren
+      let publishedId = newId;
+      if (formShareWithCommunity) {
+        const published = await CommunityCatalogService.publishFood({
+          name: finalName,
+          category: categoryToSave,
+          unit: unitToSave,
           per100: {
             kcal,
             proteinG,
@@ -441,32 +754,47 @@ export const NutritionScreen: React.FC = () => {
           },
           servings: [
             {
-              label: formServingLabel.trim() || `1 porción (${servingAmt} ${formUnit})`,
+              label: servingLabelToSave,
               amount: servingAmt,
             },
           ],
-          notes: formNotes.trim(),
-          contributorName: formContributorName.trim() || profile.firstName || 'Usuario',
-          confidencePct: aiEstimate?.confidencePct ?? 92,
-          dietaryInsights: aiEstimate?.dietaryInsights || [],
-          tags: [formCategory, 'comunidad', 'ia_colaborativo'],
+          notes: notesToSave,
+          contributorName: formContributorName.trim() || profile?.firstName || 'Atleta Comunidad',
+          confidencePct: aiEstimate?.confidencePct ?? autoEst?.confidencePct ?? 92,
+          dietaryInsights: aiEstimate?.dietaryInsights || autoEst?.dietaryInsights || [],
+          tags: [categoryToSave, 'comunidad', 'ia_colaborativo'],
         });
+        publishedId = published.id;
         await loadCommunityFoods();
-      } catch (err) {
-        console.warn('Error compartiendo con el catálogo comunitario:', err);
       }
-    }
 
-    setSelectedFoodId(newId);
-    setAiFoodSuccessMsg(
-      formShareWithCommunity
-        ? `¡"${formName.trim()}" guardado y compartido con la comunidad exitosamente!`
-        : `¡"${formName.trim()}" guardado en tu catálogo personal!`
-    );
-    setTimeout(() => {
-      setIsAiFoodModalOpen(false);
-      setAiFoodSuccessMsg(null);
-    }, 1500);
+      setSelectedFoodId(publishedId);
+      const authorLabel = formContributorName.trim() || profile?.firstName || 'Comunidad';
+      setAiFoodSuccessMsg(
+        formShareWithCommunity
+          ? `¡"${finalName}" guardado y publicado en Comunidad IA por ${authorLabel}!`
+          : `¡"${finalName}" guardado en tu catálogo personal!`
+      );
+
+      if (formShareWithCommunity && !formAlsoLogToday) {
+        setCommunitySyncMessage(
+          `✓ Nuevo aporte activo: "${finalName}" (por ${authorLabel}) ya está disponible para todos los usuarios.`
+        );
+        setActiveTab('community_catalog');
+      }
+
+      setTimeout(() => {
+        setIsAiFoodModalOpen(false);
+        setAiFoodSuccessMsg(null);
+      }, 1100);
+    } catch (err: any) {
+      console.error('Error guardando alimento personalizado/comunitario:', err);
+      setAiFoodErrorMsg(
+        `No se pudo guardar el alimento: ${err?.message || 'Error de almacenamiento local'}. Intenta de nuevo.`
+      );
+    } finally {
+      setIsSavingCustomFood(false);
+    }
   };
 
   // Validar (upvote) un alimento comunitario aportado por otro usuario
@@ -526,7 +854,6 @@ export const NutritionScreen: React.FC = () => {
   };
 
   const handleDeleteCustomFood = async (id: string) => {
-    if (!profile) return;
     const now = new Date().toISOString();
     const existing = await db.customFoods.get(id);
     if (existing) {
@@ -626,60 +953,133 @@ export const NutritionScreen: React.FC = () => {
     return list;
   }, [catalogCategory, searchFilter, POPULAR_FOOD_IDS, allFoods]);
 
-  const totalKcal = foodLogs.reduce((acc, f) => acc + f.nutrients.kcal, 0);
+  const totalKcal = Math.round(foodLogs.reduce((acc, f) => acc + f.nutrients.kcal, 0));
   const totalProt = Math.round(foodLogs.reduce((acc, f) => acc + f.nutrients.proteinG, 0));
   const totalCarbs = Math.round(foodLogs.reduce((acc, f) => acc + f.nutrients.carbsG, 0));
   const totalFat = Math.round(foodLogs.reduce((acc, f) => acc + f.nutrients.fatG, 0));
+  const totalFiber = Math.round(foodLogs.reduce((acc, f) => acc + (f.nutrients.fiberG || 0), 0));
+
+  const targetCal = goal?.planCalories ?? 1850;
+  const remainingCal = targetCal - totalKcal;
+  const fastingEval = evaluateFastingStatus(fastingState, fastingNowTick);
+  const smartGrocery = useMemo(
+    () => (weeklyMenu ? buildSmartGroceryList(weeklyMenu, groceryDays, allFoods) : null),
+    [weeklyMenu, groceryDays, allFoods]
+  );
+
+  const swapOptions: SmartFoodSwapOption[] = useMemo(() => {
+    if (!swapTargetLog) return [];
+    const sourceFood =
+      allFoods.find((f) => f.id === swapTargetLog.foodId) ||
+      allFoods.find((f) => f.name.toLowerCase() === swapTargetLog.foodName.toLowerCase());
+    if (!sourceFood) return [];
+    return findSmartFoodSwaps(sourceFood, swapTargetLog.amount, allFoods, swapMode, 8);
+  }, [swapTargetLog, allFoods, swapMode]);
+
+  const handleCopyGroceryShare = async () => {
+    if (!smartGrocery) return;
+    const text = formatGroceryListForShare(smartGrocery, new Set(checkedGroceryIds));
+    try {
+      await navigator.clipboard.writeText(text);
+      setGroceryCopiedMsg('✓ Lista copiada al portapapeles (lista para pegar en WhatsApp o Notas).');
+      setTimeout(() => setGroceryCopiedMsg(null), 3500);
+    } catch {
+      setGroceryCopiedMsg('No se pudo acceder al portapapeles automáticamente.');
+    }
+  };
 
   return (
-    <div className="space-y-6 pb-20 md:pb-6">
-      {/* 1. Encabezado */}
-      <div className="bg-slate-900 border border-slate-800 p-6 rounded-2xl shadow-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <span className="text-xs text-emerald-400 font-semibold uppercase tracking-wider">
-            PLAN NUTRICIONAL Y COMIDAS
-          </span>
-          <h1 className="text-2xl font-bold text-white mt-1">Nutrición Adaptativa</h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Meta diaria: {goal?.planCalories ?? 1850} kcal • {goal?.proteinG ?? 150}g proteína
-          </p>
+    <div className="space-y-6 pb-20 md:pb-6 animate-fade-in">
+      {/* 1. Encabezado Estilo Fitia + Navegación Completa de Módulos */}
+      <div className="bg-slate-900 border border-slate-800 p-6 rounded-2xl shadow-xl flex flex-col gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <span className="text-[11px] text-emerald-400 font-bold uppercase tracking-wider">
+              NUTRICIÓN INTELIGENTE • IA MULTIMODAL + COLABORATIVA
+            </span>
+            <h1 className="text-2xl font-extrabold text-white mt-0.5">
+              Planificador & Contador Adaptativo
+            </h1>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Meta: <strong className="text-white">{targetCal} kcal</strong> •{' '}
+              <strong className="text-cyan-300">{goal?.proteinG ?? 150}g P</strong> •{' '}
+              <strong className="text-amber-300">{goal?.carbsG ?? 180}g C</strong> •{' '}
+              <strong className="text-rose-300">{goal?.fatG ?? 55}g G</strong>
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="px-3.5 py-2 rounded-xl bg-slate-800/80 border border-slate-700 text-right">
+              <span className="text-[10px] text-slate-400 uppercase block">
+                {remainingCal >= 0 ? 'Kcal Restantes' : 'Exceso Hoy'}
+              </span>
+              <span
+                className={`text-base font-black font-mono ${
+                  remainingCal >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {Math.abs(remainingCal)} kcal
+              </span>
+            </div>
+          </div>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        {/* Carrusel deslizable horizontalmente en móvil, envolvente en tablet/PC */}
+        <div className="flex overflow-x-auto no-scrollbar gap-1.5 pt-2 pb-1 -mx-1 px-1 sm:mx-0 sm:px-0 sm:flex-wrap border-t border-slate-800">
           <button
             onClick={() => setActiveTab('today')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap flex-shrink-0 ${
               activeTab === 'today'
                 ? 'bg-emerald-500 text-slate-950 shadow-lg'
                 : 'bg-slate-800 text-slate-300 hover:text-white'
             }`}
           >
-            Hoy ({totalKcal} kcal)
+            🥗 Diario Hoy ({totalKcal} kcal)
           </button>
           <button
             onClick={() => setActiveTab('weekly_plan')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap flex-shrink-0 ${
               activeTab === 'weekly_plan'
                 ? 'bg-emerald-500 text-slate-950 shadow-lg'
                 : 'bg-slate-800 text-slate-300 hover:text-white'
             }`}
           >
-            Menú Semanal (L-D)
+            📅 Menú Semanal IA
+          </button>
+          <button
+            onClick={() => setActiveTab('grocery_list')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap flex-shrink-0 ${
+              activeTab === 'grocery_list'
+                ? 'bg-emerald-500 text-slate-950 shadow-lg'
+                : 'bg-slate-800 text-slate-300 hover:text-white'
+            }`}
+          >
+            🛒 Lista de Compras
+          </button>
+          <button
+            onClick={() => setActiveTab('fasting')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap flex-shrink-0 ${
+              activeTab === 'fasting'
+                ? 'bg-indigo-500 text-white shadow-lg'
+                : 'bg-slate-800 text-indigo-300 hover:text-white border border-indigo-500/30'
+            }`}
+          >
+            ⏳ Ayuno ({fastingState.protocol})
           </button>
           <button
             onClick={() => setActiveTab('sierra_catalog')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap flex-shrink-0 ${
               activeTab === 'sierra_catalog'
                 ? 'bg-amber-400 text-slate-950 shadow-lg shadow-amber-400/20'
                 : 'bg-slate-800 text-amber-300 hover:text-white border border-amber-500/30'
             }`}
           >
             <span>🏔️</span>
-            <span>Despensa Sierra / Celendín</span>
+            <span>Despensa Sierra</span>
           </button>
           <button
             onClick={() => setActiveTab('custom_foods')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap flex-shrink-0 ${
               activeTab === 'custom_foods'
                 ? 'bg-gradient-to-r from-teal-400 to-emerald-400 text-slate-950 shadow-lg shadow-teal-500/20'
                 : 'bg-slate-800 text-teal-300 hover:text-white border border-teal-500/30'
@@ -690,7 +1090,7 @@ export const NutritionScreen: React.FC = () => {
           </button>
           <button
             onClick={() => setActiveTab('community_catalog')}
-            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap flex-shrink-0 ${
               activeTab === 'community_catalog'
                 ? 'bg-gradient-to-r from-sky-400 to-blue-500 text-slate-950 shadow-lg shadow-sky-500/20 font-extrabold'
                 : 'bg-slate-800 text-sky-300 hover:text-white border border-sky-500/30'
@@ -702,40 +1102,69 @@ export const NutritionScreen: React.FC = () => {
         </div>
       </div>
 
-      {activeTab === 'today' ? (
+      {/* PESTAÑA 1: DIARIO DE HOY POR BLOQUES DE COMIDA + VOZ + FOTO + INTERCAMBIO EQUIVALENTE */}
+      {activeTab === 'today' && (
         <>
-          {/* Resumen de Macros del Día */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {/* Resumen de Macros del Día con Fibra */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
             <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl text-center">
-              <div className="text-[10px] text-slate-400 uppercase">Calorías Hoy</div>
-              <div className="text-xl font-bold text-emerald-400 mt-1">{totalKcal}</div>
-              <div className="text-[10px] text-slate-500">Meta: {goal?.planCalories} kcal</div>
+              <div className="text-[10px] text-slate-400 uppercase font-semibold">Calorías Hoy</div>
+              <div className="text-xl font-extrabold text-emerald-400 mt-1">{totalKcal}</div>
+              <div className="text-[10px] text-slate-500">Meta: {targetCal} kcal</div>
             </div>
-            <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl text-center">
-              <div className="text-[10px] text-slate-400 uppercase">Proteína</div>
-              <div className="text-xl font-bold text-cyan-400 mt-1">{totalProt}g</div>
-              <div className="text-[10px] text-slate-500">Meta: {goal?.proteinG}g</div>
+            <div className="bg-slate-900 border border-cyan-500/20 p-4 rounded-xl text-center">
+              <div className="text-[10px] text-cyan-400 uppercase font-semibold">Proteína</div>
+              <div className="text-xl font-extrabold text-cyan-300 mt-1">{totalProt}g</div>
+              <div className="text-[10px] text-slate-500">Meta: {goal?.proteinG ?? 150}g</div>
             </div>
-            <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl text-center">
-              <div className="text-[10px] text-slate-400 uppercase">Carbohidratos</div>
-              <div className="text-xl font-bold text-amber-400 mt-1">{totalCarbs}g</div>
-              <div className="text-[10px] text-slate-500">Meta: {goal?.carbsG}g</div>
+            <div className="bg-slate-900 border border-amber-500/20 p-4 rounded-xl text-center">
+              <div className="text-[10px] text-amber-400 uppercase font-semibold">Carbohidratos</div>
+              <div className="text-xl font-extrabold text-amber-300 mt-1">{totalCarbs}g</div>
+              <div className="text-[10px] text-slate-500">Meta: {goal?.carbsG ?? 180}g</div>
             </div>
-            <div className="bg-slate-900 border border-slate-800 p-4 rounded-xl text-center">
-              <div className="text-[10px] text-slate-400 uppercase">Grasas</div>
-              <div className="text-xl font-bold text-rose-400 mt-1">{totalFat}g</div>
-              <div className="text-[10px] text-slate-500">Meta: {goal?.fatG}g</div>
+            <div className="bg-slate-900 border border-rose-500/20 p-4 rounded-xl text-center">
+              <div className="text-[10px] text-rose-400 uppercase font-semibold">Grasas</div>
+              <div className="text-xl font-extrabold text-rose-300 mt-1">{totalFat}g</div>
+              <div className="text-[10px] text-slate-500">Meta: {goal?.fatG ?? 55}g</div>
+            </div>
+            <div className="col-span-2 sm:col-span-1 bg-slate-900 border border-teal-500/20 p-4 rounded-xl text-center">
+              <div className="text-[10px] text-teal-400 uppercase font-semibold">Fibra</div>
+              <div className="text-xl font-extrabold text-teal-300 mt-1">{totalFiber}g</div>
+              <div className="text-[10px] text-slate-500">Meta: {goal?.fiberG ?? 28}g</div>
             </div>
           </div>
 
-          {/* Botones de Registro Rápido */}
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+          {/* Barra Multimodal de Registro Rápido (Sin Paywall) */}
+          <div className="bg-slate-900/90 border border-slate-800 p-4 rounded-2xl flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
             <div>
-              <h3 className="text-lg font-bold text-white">Alimentos Registrados Hoy</h3>
-              <p className="text-xs text-slate-400">Control estricto de macronutrientes para pérdida de grasa y retención muscular.</p>
+              <h3 className="text-sm font-bold text-white">Registro Multimodal Inteligente</h3>
+              <p className="text-xs text-slate-400">
+                Dicta por voz, sube foto de tu plato, crea alimentos con IA o intercambia equivalentes en 1 clic.
+              </p>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 w-full md:w-auto">
               <button
+                type="button"
+                onClick={() => {
+                  setVoiceTextQuery('');
+                  setVoiceParsedResult(null);
+                  setIsVoiceModalOpen(true);
+                }}
+                className="px-3 py-2.5 sm:py-2 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-extrabold text-xs rounded-xl shadow-lg transition-transform active:scale-95 flex items-center justify-center gap-1.5"
+              >
+                <span>🎙️</span>
+                <span>Dictar / Texto IA</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsPhotoModalOpen(true)}
+                className="px-3 py-2.5 sm:py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-lg transition-transform active:scale-95 flex items-center justify-center gap-1.5"
+              >
+                <span>📸</span>
+                <span>Foto Plato IA</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setAiFoodQuery('');
                   setAiEstimate(null);
@@ -751,63 +1180,165 @@ export const NutritionScreen: React.FC = () => {
                   setFormFiberG('2');
                   setFormNotes('');
                   setAiFoodSuccessMsg(null);
+                  setAiFoodErrorMsg(null);
                   setIsAiFoodModalOpen(true);
                 }}
-                className="px-3.5 py-2 bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white font-bold text-xs rounded-xl shadow-lg transition-transform active:scale-95 flex items-center gap-1.5"
+                className="px-3 py-2.5 sm:py-2 bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-500 hover:to-emerald-500 text-white font-bold text-xs rounded-xl shadow-lg transition-transform active:scale-95 flex items-center justify-center gap-1.5"
               >
                 <span>🤖</span>
                 <span>+ Crear con IA</span>
               </button>
               <button
-                onClick={() => setIsPhotoModalOpen(true)}
-                className="px-3.5 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-lg transition-transform active:scale-95 flex items-center gap-1.5"
-              >
-                <span>📸</span>
-                <span>Subir Foto del Plato (IA)</span>
-              </button>
-              <button
+                type="button"
                 onClick={() => setIsModalOpen(true)}
-                className="px-3.5 py-2 bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold text-xs rounded-xl shadow-lg transition-transform active:scale-95 flex items-center gap-1"
+                className="px-3 py-2.5 sm:py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs rounded-xl shadow-lg transition-transform active:scale-95 flex items-center justify-center gap-1"
               >
                 <span>+</span>
-                <span>Registrar Comida</span>
+                <span>Buscar Alimento</span>
               </button>
             </div>
           </div>
 
-          {/* Lista de Registros */}
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl divide-y divide-slate-800">
-            {foodLogs.length === 0 ? (
-              <div className="text-center py-8 text-slate-400 text-sm">
-                No hay alimentos registrados hoy todavía. ¡Usa el botón superior para añadir tu primera comida!
-              </div>
-            ) : (
-              foodLogs.map((log) => (
-                <div key={log.id} className="py-3 flex items-center justify-between text-xs">
-                  <div>
-                    <span className="text-[10px] uppercase font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded mr-2">
-                      {log.slot}
-                    </span>
-                    <span className="font-semibold text-white">{log.foodName}</span>
-                    <span className="text-slate-400 ml-2">
-                      ({log.amount} {log.unit})
-                    </span>
+          {/* Bloques Estructurados por Momento de Comida (Estilo Fitia) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {(
+              [
+                { slot: 'breakfast' as MealSlot, icon: '🌅', title: 'Desayuno' },
+                { slot: 'lunch' as MealSlot, icon: '☀️', title: 'Almuerzo' },
+                { slot: 'dinner' as MealSlot, icon: '🌙', title: 'Cena' },
+                { slot: 'snack' as MealSlot, icon: '⚡', title: 'Snacks / Pre-Post Entreno' },
+              ] as const
+            ).map(({ slot, icon, title }) => {
+              const slotLogs = foodLogs.filter((l) => l.slot === slot);
+              const slotKcal = Math.round(slotLogs.reduce((a, b) => a + b.nutrients.kcal, 0));
+              const slotProt = Math.round(slotLogs.reduce((a, b) => a + b.nutrients.proteinG, 0));
+
+              return (
+                <div
+                  key={slot}
+                  className="bg-slate-900 border border-slate-800 rounded-2xl p-4 shadow-xl flex flex-col justify-between space-y-3"
+                >
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                    <div className="flex items-center gap-2">
+                      <span className="text-lg">{icon}</span>
+                      <div>
+                        <h4 className="text-sm font-bold text-white">{title}</h4>
+                        <span className="text-[11px] text-slate-400 font-mono">
+                          {slotKcal} kcal • {slotProt}g proteína
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedSlot(slot);
+                        setIsModalOpen(true);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 text-xs font-bold transition-colors"
+                    >
+                      + Agregar
+                    </button>
                   </div>
-                  <div className="text-slate-300 font-medium">
-                    <span className="text-emerald-400 font-bold">{log.nutrients.kcal} kcal</span> •{' '}
-                    <span>{log.nutrients.proteinG}g P</span> • <span>{log.nutrients.carbsG}g C</span> •{' '}
-                    <span>{log.nutrients.fatG}g G</span>
-                  </div>
+
+                  {slotLogs.length === 0 ? (
+                    <div className="py-5 text-center text-xs text-slate-400">
+                      Sin registros en {title.toLowerCase()}. Pulsa <strong>+ Agregar</strong> o usa <strong>Dictar IA</strong>.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-800/80">
+                      {slotLogs.map((log) => (
+                        <div
+                          key={log.id}
+                          className="py-2.5 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="font-semibold text-white truncate">
+                              {log.foodName}{' '}
+                              <span className="text-slate-400 font-normal font-mono">
+                                ({log.amount} {log.unit})
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-400 font-mono">
+                              <strong className="text-emerald-400">{Math.round(log.nutrients.kcal)} kcal</strong> •{' '}
+                              <span className="text-cyan-300">{log.nutrients.proteinG}g P</span> •{' '}
+                              <span className="text-amber-300">{log.nutrients.carbsG}g C</span> •{' '}
+                              <span className="text-rose-300">{log.nutrients.fatG}g G</span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1 flex-shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setSwapTargetLog(log)}
+                              title="Intercambiar por alimento equivalente (Smart Swap)"
+                              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-cyan-500/20 text-cyan-300 border border-slate-700 hover:border-cyan-500/40 text-[11px] font-bold transition-colors"
+                            >
+                              🔄 Cambiar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteFoodLog(log.id)}
+                              title="Eliminar registro"
+                              className="p-1 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              ))
-            )}
+              );
+            })}
           </div>
         </>
-      ) : activeTab === 'weekly_plan' ? (
-        /* Menú Semanal Generado */
+      )}
+
+      {/* PESTAÑA 2: MENÚ SEMANAL CON ESTILOS DE DIETA + LISTA DE COMPRAS + COPIAR A HOY */}
+      {activeTab === 'weekly_plan' && (
         <div className="space-y-4">
-          <div className="text-xs text-slate-400">
-            Menú equilibrado automáticamente con tus alimentos favoritos respetando tus {goal?.planCalories} kcal diarias:
+          <div className="bg-slate-900 border border-slate-800 p-5 rounded-2xl shadow-xl space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-white">
+                  Planificador Automático Semanal (Estilo Fitia)
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Elige tu enfoque dietético: las porciones se escalan automáticamente para acercarse a tus {targetCal} kcal y {goal?.proteinG ?? 150}g de proteína.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('grocery_list')}
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs shadow-lg transition-transform active:scale-95 whitespace-nowrap"
+              >
+                🛒 Generar Lista de Compras Semanal
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+              {(Object.keys(DIET_STYLE_LABELS) as DietStyle[]).map((styleKey) => {
+                const meta = DIET_STYLE_LABELS[styleKey];
+                const selected = dietStyle === styleKey;
+                return (
+                  <button
+                    key={styleKey}
+                    type="button"
+                    onClick={() => handleSelectDietStyle(styleKey)}
+                    className={`text-left p-3 rounded-xl border transition-all ${
+                      selected
+                        ? 'bg-emerald-500/15 border-emerald-500 text-white shadow-md'
+                        : 'bg-slate-800/60 border-slate-800 text-slate-300 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="text-xs font-extrabold text-emerald-400">{meta.badge}</div>
+                    <div className="text-xs font-bold text-white mt-0.5">{meta.label}</div>
+                    <div className="text-[10px] text-slate-400 mt-1 line-clamp-2">{meta.desc}</div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -816,21 +1347,32 @@ export const NutritionScreen: React.FC = () => {
                 key={day.weekday}
                 className="bg-slate-900 border border-slate-800 p-5 rounded-2xl shadow-xl space-y-3"
               >
-                <div className="flex justify-between items-center border-b border-slate-800 pb-2">
-                  <h4 className="font-bold text-white text-base">{day.weekdayLabel}</h4>
-                  <div className="text-xs text-emerald-400 font-semibold">
-                    {day.totalNutrients.kcal} kcal • {day.totalNutrients.proteinG}g P
+                <div className="flex justify-between items-center border-b border-slate-800 pb-2.5 gap-2">
+                  <div>
+                    <h4 className="font-bold text-white text-base">{day.weekdayLabel}</h4>
+                    <div className="text-xs text-emerald-400 font-semibold font-mono">
+                      {Math.round(day.totalNutrients.kcal)} kcal • {Math.round(day.totalNutrients.proteinG)}g P •{' '}
+                      {Math.round(day.totalNutrients.carbsG)}g C • {Math.round(day.totalNutrients.fatG)}g G
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyMenuDayToToday(day)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-emerald-300 border border-emerald-500/30 text-[11px] font-bold transition-all whitespace-nowrap"
+                  >
+                    + Aplicar a Hoy
+                  </button>
                 </div>
 
                 <div className="space-y-2 text-xs">
                   {day.meals.map((meal, mIdx) => (
-                    <div key={mIdx} className="bg-slate-800/40 p-2.5 rounded-lg border border-slate-800">
-                      <div className="text-[10px] font-bold uppercase text-slate-400 mb-1">
-                        {meal.slot} ({meal.nutrients.kcal} kcal)
+                    <div key={mIdx} className="bg-slate-800/50 p-2.5 rounded-xl border border-slate-800">
+                      <div className="text-[10px] font-bold uppercase text-emerald-400 mb-1 flex justify-between">
+                        <span>{MEAL_SLOT_LABELS[meal.slot] || meal.slot}</span>
+                        <span className="font-mono">{Math.round(meal.nutrients.kcal)} kcal</span>
                       </div>
-                      <div className="text-slate-300">
-                        {meal.items.map((i) => `${i.foodName} (${i.amount}g)`).join(' • ')}
+                      <div className="text-slate-300 leading-relaxed">
+                        {meal.items.map((i) => `${i.foodName} (${i.amount}${i.unit})`).join(' • ')}
                       </div>
                     </div>
                   ))}
@@ -839,7 +1381,246 @@ export const NutritionScreen: React.FC = () => {
             ))}
           </div>
         </div>
-      ) : (
+      )}
+
+      {/* PESTAÑA 3: LISTA DE COMPRAS AUTOMÁTICA POR PASILLOS (ESTILO FITIA) */}
+      {activeTab === 'grocery_list' && smartGrocery && (
+        <div className="space-y-4">
+          <div className="bg-slate-900 border border-emerald-500/30 p-5 rounded-2xl shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-xl">🛒</span>
+                <h3 className="text-lg font-bold text-white">
+                  Lista de Compras Inteligente ({DIET_STYLE_LABELS[dietStyle].label})
+                </h3>
+              </div>
+              <p className="text-xs text-slate-300 mt-1">
+                Cantidades exactas consolidadas a partir de tu Menú Semanal para evitar desperdicios.{' '}
+                <strong className="text-emerald-400">
+                  {checkedGroceryIds.length} / {smartGrocery.totalItems} comprados
+                </strong>
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex bg-slate-800 p-1 rounded-xl border border-slate-700">
+                {([3, 5, 7] as const).map((dCount) => (
+                  <button
+                    key={dCount}
+                    type="button"
+                    onClick={() => setGroceryDays(dCount)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                      groceryDays === dCount
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {dCount} días
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCopyGroceryShare}
+                className="px-3.5 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs rounded-xl shadow transition-transform active:scale-95"
+              >
+                📋 Copiar para WhatsApp
+              </button>
+
+              {checkedGroceryIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleClearGroceryChecks}
+                  className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-xl border border-slate-700"
+                >
+                  Limpiar marcas
+                </button>
+              )}
+            </div>
+          </div>
+
+          {groceryCopiedMsg && (
+            <div className="p-3 bg-emerald-950/60 border border-emerald-500 text-emerald-300 text-xs font-bold rounded-xl animate-fade-in">
+              {groceryCopiedMsg}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {smartGrocery.aisles.map((aisle) => (
+              <div
+                key={aisle.id}
+                className="bg-slate-900 border border-slate-800 p-5 rounded-2xl shadow-lg space-y-3"
+              >
+                <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-lg">{aisle.icon}</span>
+                    <h4 className="text-sm font-bold text-white">{aisle.title}</h4>
+                  </div>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400">
+                    {aisle.items.length} ítems
+                  </span>
+                </div>
+
+                <div className="space-y-1.5">
+                  {aisle.items.map((item) => {
+                    const checked = checkedGroceryIds.includes(item.foodId);
+                    return (
+                      <label
+                        key={item.foodId}
+                        onClick={() => handleToggleGroceryItem(item.foodId)}
+                        className={`p-2.5 rounded-xl border flex items-center justify-between gap-3 cursor-pointer transition-all text-xs ${
+                          checked
+                            ? 'bg-emerald-950/20 border-emerald-500/30 opacity-60 line-through'
+                            : 'bg-slate-800/40 border-slate-800 hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {}}
+                            className="w-4 h-4 rounded text-emerald-500 bg-slate-900 border-slate-700"
+                          />
+                          <div className="truncate">
+                            <span className="font-semibold text-white">{item.foodName}</span>
+                            {item.isRegional && (
+                              <span className="ml-1.5 text-[9px] bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded">
+                                🏔️ Andino
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-right font-mono whitespace-nowrap">
+                          <span className="font-bold text-emerald-400">{item.displayAmount}</span>
+                          <span className="text-[10px] text-slate-400 block">
+                            {item.mealsCount} {item.mealsCount === 1 ? 'comida' : 'comidas'}
+                          </span>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* PESTAÑA 4: AYUNO INTERMITENTE Y ETAPAS METABÓLICAS */}
+      {activeTab === 'fasting' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+          <div className="lg:col-span-5 bg-slate-900 border border-indigo-500/30 p-6 rounded-2xl shadow-xl flex flex-col items-center text-center space-y-5">
+            <div>
+              <span className="text-[10px] uppercase tracking-widest font-bold text-indigo-300">
+                CRONÓMETRO METABÓLICO PERSISTENTE
+              </span>
+              <h3 className="text-xl font-extrabold text-white mt-1">
+                {fastingEval.protocolSpec.label}
+              </h3>
+              <p className="text-xs text-slate-400 mt-1">
+                {fastingEval.protocolSpec.description}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap justify-center gap-1.5">
+              {FASTING_PROTOCOLS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => handleSelectFastingProtocol(p.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                    fastingState.protocol === p.id
+                      ? 'bg-indigo-500 text-white shadow-lg'
+                      : 'bg-slate-800 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {p.id}
+                </button>
+              ))}
+            </div>
+
+            <div className="w-44 h-44 rounded-full border-8 border-slate-800 flex flex-col items-center justify-center bg-slate-950/60 shadow-inner px-3">
+              <span className="text-[10px] uppercase font-bold text-indigo-300">
+                {fastingEval.isActive ? `${fastingEval.progressPct}% Completado` : 'Listo para iniciar'}
+              </span>
+              <span className="text-xl font-black font-mono text-white mt-1">
+                {fastingEval.elapsedFormatted}
+              </span>
+              <span className="text-[10px] text-slate-400 mt-1 font-mono">
+                {fastingEval.isActive
+                  ? `Faltan: ${fastingEval.remainingFormatted}`
+                  : `Meta: ${fastingEval.protocolSpec.fastHours} horas`}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleToggleFasting}
+              className={`w-full py-3 rounded-xl font-extrabold text-xs transition-all ${
+                fastingEval.isActive
+                  ? 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40'
+                  : 'bg-gradient-to-r from-indigo-500 to-cyan-500 hover:from-indigo-400 hover:to-cyan-400 text-slate-950 shadow-lg'
+              }`}
+            >
+              {fastingEval.isActive
+                ? '⏹ Finalizar Ventana de Ayuno'
+                : `▶ Iniciar Ayuno ${fastingState.protocol} Ahora`}
+            </button>
+          </div>
+
+          <div className="lg:col-span-7 bg-slate-900 border border-slate-800 p-6 rounded-2xl shadow-xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h4 className="text-base font-bold text-white">Etapas Fisiológicas del Ayuno</h4>
+                <p className="text-xs text-slate-400">
+                  Evolución metabólica de tu organismo según las horas transcurridas.
+                </p>
+              </div>
+              <span className="text-xs font-mono font-bold text-indigo-300 bg-indigo-500/15 px-3 py-1 rounded-xl border border-indigo-500/30">
+                Ayunos logrados: {fastingState.completedFasts}
+              </span>
+            </div>
+
+            <div className="space-y-2.5">
+              {METABOLIC_STAGES.map((stage) => {
+                const isCurrent =
+                  fastingEval.isActive && fastingEval.currentStage.name === stage.name;
+                const isReached =
+                  fastingEval.isActive && fastingEval.elapsedHours >= stage.minHours;
+                return (
+                  <div
+                    key={stage.name}
+                    className={`p-3.5 rounded-xl border transition-all ${
+                      isCurrent
+                        ? 'bg-indigo-500/15 border-indigo-400 shadow-md'
+                        : isReached
+                        ? 'bg-emerald-950/20 border-emerald-500/30'
+                        : 'bg-slate-800/40 border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-white">
+                        {isReached ? '✓ ' : ''}
+                        {stage.name}
+                      </span>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 text-indigo-300 border border-slate-700">
+                        {stage.badge}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300 mt-1 leading-relaxed">
+                      {stage.summary}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PESTAÑA 5: DESPENSA SIERRA / CAJAMARCA / CELENDÍN */}
+      {activeTab === 'sierra_catalog' && (
         /* Catálogo de Productos y Gastronomía de la Sierra / Cajamarca / Celendín */
         <div className="space-y-5">
           <div className="bg-gradient-to-r from-amber-950/40 via-slate-900 to-slate-900 border border-amber-500/30 p-5 rounded-2xl shadow-xl space-y-2">
@@ -1234,8 +2015,8 @@ export const NutritionScreen: React.FC = () => {
 
       {/* Modal de Registro de Comida */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 space-y-4">
+        <div className="fe-modal-backdrop">
+          <div className="fe-modal-panel bg-slate-900 border border-slate-800 max-w-md p-5 sm:p-6 space-y-4 shadow-2xl">
             <div className="flex justify-between items-center">
               <h3 className="text-lg font-bold text-white">Registrar Alimento</h3>
               <button
@@ -1462,8 +2243,8 @@ export const NutritionScreen: React.FC = () => {
 
       {/* Modal de Subida y Evaluación de Foto de Plato por IA */}
       {isPhotoModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-purple-500/30 rounded-2xl max-w-lg w-full p-6 space-y-4 my-8 shadow-2xl">
+        <div className="fe-modal-backdrop">
+          <div className="fe-modal-panel bg-slate-900 border border-purple-500/30 max-w-lg p-5 sm:p-6 space-y-4 shadow-2xl">
             <div className="flex justify-between items-center border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
                 <span className="text-xl">📸</span>
@@ -1810,8 +2591,8 @@ export const NutritionScreen: React.FC = () => {
 
       {/* Modal de Reconocimiento y Creación de Alimento con IA */}
       {isAiFoodModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-teal-500/30 rounded-2xl max-w-xl w-full p-6 space-y-4 my-8 shadow-2xl">
+        <div className="fe-modal-backdrop">
+          <div className="fe-modal-panel bg-slate-900 border border-teal-500/30 max-w-xl p-5 sm:p-6 space-y-4 shadow-2xl">
             {/* Cabecera */}
             <div className="flex justify-between items-center border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2.5">
@@ -2183,6 +2964,12 @@ export const NutritionScreen: React.FC = () => {
               </div>
             </div>
 
+            {aiFoodErrorMsg && (
+              <div className="p-3 bg-rose-950/60 border border-rose-500 text-rose-300 text-xs text-center font-bold rounded-xl animate-fade-in">
+                ⚠️ {aiFoodErrorMsg}
+              </div>
+            )}
+
             {aiFoodSuccessMsg && (
               <div className="p-3 bg-emerald-950/60 border border-emerald-500 text-emerald-300 text-xs text-center font-bold rounded-xl animate-fade-in">
                 ✓ {aiFoodSuccessMsg}
@@ -2201,12 +2988,14 @@ export const NutritionScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={handleSaveCustomFood}
-                disabled={!formName.trim()}
+                disabled={isSavingCustomFood || (!formName.trim() && !aiFoodQuery.trim())}
                 className="flex-1 py-2.5 bg-gradient-to-r from-teal-500 to-emerald-500 hover:from-teal-400 hover:to-emerald-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs rounded-xl shadow-lg transition-transform active:scale-95 flex items-center justify-center gap-1.5"
               >
-                <span>{formShareWithCommunity ? '🌐' : '💾'}</span>
+                <span>{isSavingCustomFood ? '⏳' : formShareWithCommunity ? '🌐' : '💾'}</span>
                 <span>
-                  {formShareWithCommunity
+                  {isSavingCustomFood
+                    ? 'Guardando y Sincronizando...'
+                    : formShareWithCommunity
                     ? 'Guardar y Compartir con la Comunidad'
                     : 'Guardar Alimento en mi Catálogo'}
                 </span>
@@ -2216,10 +3005,259 @@ export const NutritionScreen: React.FC = () => {
         </div>
       )}
 
+      {/* Modal Estilo Fitia: Dictado por Voz y Lenguaje Natural IA */}
+      {isVoiceModalOpen && (
+        <div className="fe-modal-backdrop">
+          <div className="fe-modal-panel bg-slate-900 border border-cyan-500/30 max-w-xl p-5 sm:p-6 space-y-4 shadow-2xl">
+            <div className="flex justify-between items-center border-b border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <span className="text-2xl">🎙️</span>
+                <div>
+                  <h3 className="text-base font-bold text-white">
+                    Registro Rápido por Voz y Lenguaje Natural IA
+                  </h3>
+                  <p className="text-[11px] text-cyan-300">
+                    Dicta o escribe todo lo que comiste en una sola frase (100% libre, sin muros de pago)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsVoiceModalOpen(false)}
+                className="text-slate-400 hover:text-white font-bold p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Selector de comida */}
+            <div className="flex gap-1.5">
+              {(['breakfast', 'lunch', 'dinner', 'snack'] as MealSlot[]).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  onClick={() => setVoiceSlot(s)}
+                  className={`flex-1 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                    voiceSlot === s
+                      ? 'bg-cyan-500 text-slate-950 shadow'
+                      : 'bg-slate-800 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {MEAL_SLOT_LABELS[s] || s}
+                </button>
+              ))}
+            </div>
+
+            {/* Caja de dictado y texto natural */}
+            <div className="space-y-2.5">
+              <div className="flex gap-2">
+                <textarea
+                  rows={3}
+                  value={voiceTextQuery}
+                  onChange={(e) => {
+                    setVoiceTextQuery(e.target.value);
+                    handleAnalyzeNaturalVoiceOrText(e.target.value);
+                  }}
+                  placeholder="Ejemplo: 2 huevos sancochados, 1 taza de avena, media palta y 150g de pechuga de pollo..."
+                  className="flex-1 bg-slate-950 border border-slate-700 rounded-xl p-3 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+                />
+                <button
+                  type="button"
+                  onClick={handleToggleMicDictation}
+                  className={`px-4 rounded-xl font-extrabold text-xs flex flex-col items-center justify-center gap-1 transition-all border ${
+                    isListeningMic
+                      ? 'bg-rose-500/20 border-rose-500 text-rose-300 animate-pulse'
+                      : 'bg-slate-800 hover:bg-slate-700 border-cyan-500/40 text-cyan-300'
+                  }`}
+                >
+                  <span className="text-xl">{isListeningMic ? '⏹' : '🎤'}</span>
+                  <span>{isListeningMic ? 'Escuchando' : 'Dictar'}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  '2 huevos sancochados, 50g avena y 1 papaya',
+                  '150g pechuga de pollo, 200g arroz cocido y media palta',
+                  '1 lata de atún, 150g papa sancochada y ensalada',
+                ].map((sample) => (
+                  <button
+                    key={sample}
+                    type="button"
+                    onClick={() => {
+                      setVoiceTextQuery(sample);
+                      handleAnalyzeNaturalVoiceOrText(sample);
+                    }}
+                    className="text-[10px] bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/20 px-2.5 py-1 rounded-lg transition-colors"
+                  >
+                    + &quot;{sample}&quot;
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Desglose detectado en vivo */}
+            {voiceParsedResult && (
+              <div className="bg-slate-950 border border-slate-800 rounded-xl p-4 space-y-3">
+                <div className="flex justify-between items-center border-b border-slate-800 pb-2">
+                  <span className="text-xs font-bold text-white">
+                    Alimentos detectados ({voiceParsedResult.items.length})
+                  </span>
+                  <span className="text-xs font-mono text-emerald-400 font-bold">
+                    Total: {Math.round(voiceParsedResult.totalNutrients.kcal)} kcal •{' '}
+                    {Math.round(voiceParsedResult.totalNutrients.proteinG)}g P
+                  </span>
+                </div>
+
+                {voiceParsedResult.items.length === 0 ? (
+                  <p className="text-xs text-slate-400 text-center py-2">
+                    Sigue escribiendo alimentos del catálogo (ej. huevos, pollo, arroz, avena, palta, papaya, trucha...).
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-56 overflow-y-auto">
+                    {voiceParsedResult.items.map((it, idx) => (
+                      <div
+                        key={`${it.food.id}-${idx}`}
+                        className="p-2.5 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-bold text-white truncate">{it.food.name}</div>
+                          <div className="text-[10px] text-slate-400 font-mono">
+                            {it.measureNote} →{' '}
+                            <strong className="text-emerald-400">{Math.round(it.nutrients.kcal)} kcal</strong> •{' '}
+                            {it.nutrients.proteinG}g P
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            value={it.amount}
+                            onChange={(e) =>
+                              handleUpdateVoiceItemAmount(idx, parseFloat(e.target.value) || 10)
+                            }
+                            className="w-16 bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-right font-mono text-xs text-white"
+                          />
+                          <span className="text-[10px] text-slate-400">{it.unit}</span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setIsVoiceModalOpen(false)}
+                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-xl"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmVoiceItems}
+                disabled={!voiceParsedResult || voiceParsedResult.items.length === 0}
+                className="flex-1 py-2.5 bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 disabled:opacity-40 text-slate-950 font-extrabold text-xs rounded-xl shadow-lg"
+              >
+                ✓ Registrar {voiceParsedResult?.items.length || 0} Alimentos en{' '}
+                {MEAL_SLOT_LABELS[voiceSlot] || voiceSlot}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Estilo Fitia: Intercambio Inteligente de Alimentos Equivalentes (Smart Swap) */}
+      {swapTargetLog && (
+        <div className="fe-modal-backdrop">
+          <div className="fe-modal-panel bg-slate-900 border border-cyan-500/30 max-w-lg p-5 sm:p-6 space-y-4 shadow-2xl">
+            <div className="flex justify-between items-start border-b border-slate-800 pb-3">
+              <div>
+                <span className="text-[10px] uppercase font-bold text-cyan-400 tracking-wider">
+                  🔄 INTERCAMBIO NUTRICIONAL EQUIVALENTE
+                </span>
+                <h3 className="text-base font-bold text-white mt-0.5">
+                  Sustituir {swapTargetLog.foodName} ({swapTargetLog.amount} {swapTargetLog.unit})
+                </h3>
+                <p className="text-[11px] text-slate-400 font-mono">
+                  Actual: {Math.round(swapTargetLog.nutrients.kcal)} kcal • {swapTargetLog.nutrients.proteinG}g P •{' '}
+                  {swapTargetLog.nutrients.carbsG}g C • {swapTargetLog.nutrients.fatG}g G
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSwapTargetLog(null)}
+                className="text-slate-400 hover:text-white font-bold p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setSwapMode('isocaloric')}
+                className={`flex-1 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                  swapMode === 'isocaloric'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'bg-slate-800 text-slate-300 hover:text-white'
+                }`}
+              >
+                ⚖️ Igualar Calorías
+              </button>
+              <button
+                type="button"
+                onClick={() => setSwapMode('isoprotein')}
+                className={`flex-1 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                  swapMode === 'isoprotein'
+                    ? 'bg-cyan-500 text-slate-950'
+                    : 'bg-slate-800 text-slate-300 hover:text-white'
+                }`}
+              >
+                🥩 Igualar Proteínas
+              </button>
+            </div>
+
+            <div className="space-y-2 max-h-80 overflow-y-auto">
+              {swapOptions.length === 0 ? (
+                <div className="text-center py-6 text-xs text-slate-400">
+                  No se encontraron equivalentes directos para este ítem personalizado.
+                </div>
+              ) : (
+                swapOptions.map((opt) => (
+                  <div
+                    key={opt.food.id}
+                    className="p-3 rounded-xl bg-slate-800/60 border border-slate-800 hover:border-cyan-500/40 flex items-center justify-between gap-3 transition-all"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-white truncate">
+                        {opt.food.name}{' '}
+                        <span className="text-emerald-400 font-mono">
+                          → {opt.suggestedAmount} {opt.unit}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">{opt.reason}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleApplySmartSwap(opt)}
+                      className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-extrabold text-xs whitespace-nowrap transition-transform active:scale-95"
+                    >
+                      Intercambiar
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal para Sincronización e Importar/Exportar Catálogo Comunitario */}
       {isExportImportModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-slate-900 border border-sky-500/30 rounded-2xl max-w-lg w-full p-6 space-y-4 my-8 shadow-2xl">
+        <div className="fe-modal-backdrop">
+          <div className="fe-modal-panel bg-slate-900 border border-sky-500/30 max-w-lg p-5 sm:p-6 space-y-4 shadow-2xl">
             <div className="flex justify-between items-center border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
                 <span className="text-xl">🌐</span>

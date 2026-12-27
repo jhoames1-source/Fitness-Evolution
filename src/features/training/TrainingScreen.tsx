@@ -7,9 +7,10 @@ import { findAlternatives, SwapReason, SWAP_REASON_LABELS } from '../../domain/t
 import type { RoutineDay, RoutineExercise } from '../../domain/training/routine';
 
 export const TrainingScreen: React.FC = () => {
-  const { profile, goal, preferences } = useApp();
+  const { profile, goal, preferences, db, activeUserId } = useApp();
   const [viewMode, setViewMode] = useState<'optimized' | 'original' | 'military' | 'comparison'>('optimized');
   const [selectedDayIdx, setSelectedDayIdx] = useState(0);
+  const [sessionSavedMsg, setSessionSavedMsg] = useState<string | null>(null);
 
   // Estados para ejercicios alternativos
   const [activeSwapExercise, setActiveSwapExercise] = useState<RoutineExercise | null>(null);
@@ -106,6 +107,40 @@ export const TrainingScreen: React.FC = () => {
     setActiveSwapExercise(null);
   };
 
+  // Finalizar sesión de hoy y acreditar calorías quemadas al Anillo Energético
+  const handleFinishSessionToday = async () => {
+    const uid = profile?.id || activeUserId || 'demo-user-1';
+    const now = new Date().toISOString();
+    const todayStr = now.slice(0, 10);
+    const completedCount = Object.values(completedSets).filter(Boolean).length;
+    const totalPlannedSets = currentDay.exercises.reduce(
+      (acc, ex, i) => acc + (customSetsCount[`${selectedDayIdx}-${i}`] ?? ex.sets),
+      0
+    );
+    const effectiveSets = completedCount > 0 ? completedCount : totalPlannedSets;
+    const estimatedKcal = Math.max(160, Math.round(effectiveSets * 22 + (viewMode === 'military' ? 140 : 110)));
+
+    await db.workoutSessions.put({
+      id: crypto.randomUUID(),
+      userId: uid,
+      date: todayStr,
+      startedAt: now,
+      finishedAt: now,
+      status: 'completed',
+      perceivedEffort: 8,
+      notes: `${currentDay.title} (${effectiveSets} series) • ${estimatedKcal} kcal quemadas`,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+      version: 1,
+    });
+
+    setSessionSavedMsg(
+      `✅ Sesión "${currentDay.title}" registrada (${effectiveSets} series) • +${estimatedKcal} kcal acreditadas a tu Anillo Energético de Hoy.`
+    );
+    setTimeout(() => setSessionSavedMsg(null), 5000);
+  };
+
   const routineTitle =
     viewMode === 'military'
       ? 'Desafío Táctico Calistenia Militar'
@@ -128,10 +163,10 @@ export const TrainingScreen: React.FC = () => {
             </p>
           </div>
 
-          <div className="flex p-1 bg-slate-800/80 rounded-xl border border-slate-700/60">
+          <div className="flex p-1 bg-slate-800/80 rounded-xl border border-slate-700/60 overflow-x-auto no-scrollbar max-w-full">
             <button
               onClick={() => setViewMode('optimized')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap flex-shrink-0 ${
                 viewMode === 'optimized'
                   ? 'bg-emerald-500 text-slate-950 shadow'
                   : 'text-slate-300 hover:text-white'
@@ -141,7 +176,7 @@ export const TrainingScreen: React.FC = () => {
             </button>
             <button
               onClick={() => { setViewMode('military'); setSelectedDayIdx(0); }}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap flex-shrink-0 ${
                 viewMode === 'military'
                   ? 'bg-emerald-500 text-slate-950 shadow'
                   : 'text-slate-300 hover:text-white'
@@ -151,7 +186,7 @@ export const TrainingScreen: React.FC = () => {
             </button>
             <button
               onClick={() => { setViewMode('original'); setSelectedDayIdx(0); }}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap flex-shrink-0 ${
                 viewMode === 'original'
                   ? 'bg-emerald-500 text-slate-950 shadow'
                   : 'text-slate-300 hover:text-white'
@@ -161,7 +196,7 @@ export const TrainingScreen: React.FC = () => {
             </button>
             <button
               onClick={() => setViewMode('comparison')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-all whitespace-nowrap flex-shrink-0 ${
                 viewMode === 'comparison'
                   ? 'bg-emerald-500 text-slate-950 shadow'
                   : 'text-slate-300 hover:text-white'
@@ -341,16 +376,16 @@ export const TrainingScreen: React.FC = () => {
                       {/* Contenido Desplegable: Series y Controles de Progresión */}
                       {!isCollapsed && (
                         <div className="p-4 space-y-3 border-t border-slate-800/80">
-                          {/* Barra de control para Agregar / Eliminar Series */}
-                          <div className="flex justify-between items-center bg-slate-900/90 p-2.5 rounded-xl border border-slate-800 text-xs">
+                          {/* Barra de control para Agregar / Eliminar Series (Responsiva Móvil + PC) */}
+                          <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-2.5 bg-slate-900/90 p-3 rounded-xl border border-slate-800 text-xs">
                             <span className="text-slate-400 font-medium">
-                              Series activas: <strong className="text-white">{currentSetsTotal}</strong> (Ajusta según sobrecarga progresiva o aumento de peso)
+                              Series activas: <strong className="text-white">{currentSetsTotal}</strong> (Ajusta según progresión)
                             </span>
-                            <div className="flex items-center gap-2">
+                            <div className="grid grid-cols-2 sm:flex items-center gap-2">
                               <button
                                 onClick={() => handleRemoveSet(exKey, item.sets)}
                                 disabled={currentSetsTotal <= 1}
-                                className={`px-2.5 py-1 rounded-lg font-bold text-xs border transition-colors ${
+                                className={`px-2.5 py-1.5 rounded-lg font-bold text-xs border transition-colors text-center ${
                                   currentSetsTotal <= 1
                                     ? 'bg-slate-800/40 text-slate-600 border-slate-800 cursor-not-allowed'
                                     : 'bg-rose-950/40 text-rose-300 border-rose-800 hover:bg-rose-900/60'
@@ -361,7 +396,7 @@ export const TrainingScreen: React.FC = () => {
                               </button>
                               <button
                                 onClick={() => handleAddSet(exKey, item.sets)}
-                                className="px-2.5 py-1 rounded-lg font-bold text-xs bg-emerald-950/60 text-emerald-300 border border-emerald-700 hover:bg-emerald-900/60 transition-colors"
+                                className="px-2.5 py-1.5 rounded-lg font-bold text-xs bg-emerald-950/60 text-emerald-300 border border-emerald-700 hover:bg-emerald-900/60 transition-colors text-center"
                                 title="Agregar una serie para progresar en volumen"
                               >
                                 ➕ Añadir Serie
@@ -369,8 +404,8 @@ export const TrainingScreen: React.FC = () => {
                             </div>
                           </div>
 
-                          {/* Listado de Series */}
-                          <div className="space-y-2">
+                          {/* Listado de Series Responsivo (2 niveles en móvil < 640px, 1 línea en tablet/PC) */}
+                          <div className="space-y-2.5">
                             {Array.from({ length: currentSetsTotal }).map((_, sIdx) => {
                               const setKey = `${currentDay.weekday}-${ex.id}-${sIdx}`;
                               const isDone = completedSets[setKey];
@@ -379,49 +414,63 @@ export const TrainingScreen: React.FC = () => {
                               return (
                                 <div
                                   key={sIdx}
-                                  className={`flex items-center gap-3 p-2.5 rounded-xl text-xs transition-colors ${
+                                  className={`flex flex-col sm:flex-row sm:items-center gap-2.5 p-3 rounded-xl text-xs transition-colors ${
                                     isDone ? 'bg-emerald-950/30 border border-emerald-500/30' : 'bg-slate-800/40 border border-slate-800'
                                   }`}
                                 >
-                                  <span className="w-14 font-bold text-slate-300">Serie {sIdx + 1}</span>
-
-                                  <div className="flex items-center gap-1.5 flex-1">
-                                    <input
-                                      type="number"
-                                      step="0.5"
-                                      placeholder="kg"
-                                      value={input.weight}
-                                      onChange={(e) => handleInputChange(setKey, 'weight', e.target.value)}
-                                      className="w-16 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white text-center font-bold"
-                                    />
-                                    <span className="text-slate-500 font-semibold">kg</span>
+                                  <div className="flex items-center justify-between sm:w-20">
+                                    <span className="font-bold text-slate-200">Serie {sIdx + 1}</span>
+                                    <button
+                                      onClick={() => toggleSetComplete(setKey)}
+                                      className={`sm:hidden px-3 py-1.5 rounded-lg font-bold text-xs transition-all shadow-sm ${
+                                        isDone
+                                          ? 'bg-emerald-500 text-slate-950 shadow-emerald-500/20'
+                                          : 'bg-slate-700 hover:bg-slate-600 text-slate-200'
+                                      }`}
+                                    >
+                                      {isDone ? '✓ Hecha' : 'Completar'}
+                                    </button>
                                   </div>
 
-                                  <div className="flex items-center gap-1.5 flex-1">
-                                    <input
-                                      type="number"
-                                      placeholder="reps"
-                                      value={input.reps}
-                                      onChange={(e) => handleInputChange(setKey, 'reps', e.target.value)}
-                                      className="w-16 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white text-center font-bold"
-                                    />
-                                    <span className="text-slate-500 font-semibold">reps</span>
-                                  </div>
+                                  <div className="grid grid-cols-3 sm:flex sm:items-center gap-2 flex-1">
+                                    <div className="flex items-center gap-1 flex-1">
+                                      <input
+                                        type="number"
+                                        step="0.5"
+                                        placeholder="kg"
+                                        value={input.weight}
+                                        onChange={(e) => handleInputChange(setKey, 'weight', e.target.value)}
+                                        className="w-full sm:w-20 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white text-center font-bold"
+                                      />
+                                      <span className="text-slate-400 font-semibold text-[11px]">kg</span>
+                                    </div>
 
-                                  <div className="flex items-center gap-1.5 flex-1">
-                                    <input
-                                      type="number"
-                                      placeholder="RIR"
-                                      value={input.rir}
-                                      onChange={(e) => handleInputChange(setKey, 'rir', e.target.value)}
-                                      className="w-14 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white text-center font-bold"
-                                    />
-                                    <span className="text-slate-500 font-semibold">RIR</span>
+                                    <div className="flex items-center gap-1 flex-1">
+                                      <input
+                                        type="number"
+                                        placeholder="reps"
+                                        value={input.reps}
+                                        onChange={(e) => handleInputChange(setKey, 'reps', e.target.value)}
+                                        className="w-full sm:w-20 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white text-center font-bold"
+                                      />
+                                      <span className="text-slate-400 font-semibold text-[11px]">reps</span>
+                                    </div>
+
+                                    <div className="flex items-center gap-1 flex-1">
+                                      <input
+                                        type="number"
+                                        placeholder="RIR"
+                                        value={input.rir}
+                                        onChange={(e) => handleInputChange(setKey, 'rir', e.target.value)}
+                                        className="w-full sm:w-16 bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white text-center font-bold"
+                                      />
+                                      <span className="text-slate-400 font-semibold text-[11px]">RIR</span>
+                                    </div>
                                   </div>
 
                                   <button
                                     onClick={() => toggleSetComplete(setKey)}
-                                    className={`px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all shadow-sm ${
+                                    className={`hidden sm:inline-flex px-3.5 py-1.5 rounded-lg font-bold text-xs transition-all shadow-sm ${
                                       isDone
                                         ? 'bg-emerald-500 text-slate-950 shadow-emerald-500/20'
                                         : 'bg-slate-700 hover:bg-slate-600 text-slate-200'
@@ -438,6 +487,26 @@ export const TrainingScreen: React.FC = () => {
                     </div>
                   );
                 })}
+
+                {/* Barra de Finalización y Sincronización Energética */}
+                <div className="pt-4 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs text-slate-400">
+                    Al finalizar tu rutina, el gasto calórico se suma automáticamente a tu <strong className="text-emerald-400">Anillo Energético Diario</strong> y a la telemetría de <strong className="text-emerald-400">Maya IA</strong>.
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleFinishSessionToday}
+                    className="px-5 py-2.5 bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-extrabold text-xs rounded-xl shadow-lg shadow-emerald-500/20 transition-transform active:scale-95 whitespace-nowrap"
+                  >
+                    ✅ Finalizar Sesión y Sincronizar Calorías
+                  </button>
+                </div>
+
+                {sessionSavedMsg && (
+                  <div className="p-3.5 bg-emerald-950/60 border border-emerald-500 text-emerald-300 text-xs font-bold rounded-xl animate-fade-in">
+                    {sessionSavedMsg}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -446,8 +515,8 @@ export const TrainingScreen: React.FC = () => {
 
       {/* 3. Modal de Sustitución de Ejercicios (Regla 13: MÁQUINA OCUPADA, DOLOR, etc.) */}
       {activeSwapExercise && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div className="fe-modal-backdrop">
+          <div className="fe-modal-panel bg-slate-900 border border-slate-800 max-w-lg p-5 sm:p-6 space-y-5">
             <div className="flex justify-between items-start">
               <div>
                 <h3 className="text-lg font-bold text-white">Sustituir Ejercicio</h3>
@@ -528,8 +597,8 @@ export const TrainingScreen: React.FC = () => {
         const videoSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(guideEx.name + ' tecnica correcta ejecucion')}`;
 
         return (
-          <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto shadow-2xl">
+          <div className="fe-modal-backdrop">
+            <div className="fe-modal-panel bg-slate-900 border border-slate-800 max-w-lg p-5 sm:p-6 space-y-4 shadow-2xl">
               <div className="flex justify-between items-start border-b border-slate-800 pb-3">
                 <div>
                   <span className="text-[10px] uppercase font-bold text-emerald-400 tracking-wider">

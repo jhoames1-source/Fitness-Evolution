@@ -373,8 +373,8 @@ export const ProfileScreen: React.FC = () => {
 
       {/* 4. MODAL: Editor de Perfil con Evaluación Inteligente en Tiempo Real */}
       {isEditModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+        <div className="fe-modal-backdrop">
+          <div className="fe-modal-panel bg-slate-900 border border-slate-800 max-w-xl p-5 sm:p-6 space-y-4 shadow-2xl">
             <div className="flex justify-between items-center border-b border-slate-800 pb-3">
               <div>
                 <h3 className="text-lg font-bold text-white">Editar Perfil y Objetivo</h3>
@@ -388,7 +388,7 @@ export const ProfileScreen: React.FC = () => {
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>
                 <label className="text-slate-300 font-semibold block mb-1">Nombre:</label>
                 <input

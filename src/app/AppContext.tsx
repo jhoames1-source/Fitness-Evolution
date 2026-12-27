@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
-import { DEMO_USER_1_ID } from '../seed-content/demo-users';
+import { DEMO_USERS, DEMO_USER_1_ID } from '../seed-content/demo-users';
 import { openUserDb, UserDb } from '../data/local/db';
 import { seedDemoUser } from '../data/local/seed';
 import type { ProfileRecord, GoalRecord, PreferenceRecord } from '../data/local/schema';
@@ -32,7 +32,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
   const [activeTab, setActiveTab] = useState<NavTab>('today');
   const [isMayaOpen, setIsMayaOpen] = useState(false);
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [theme, setThemeState] = useState<'dark' | 'light'>(() => {
+    const saved = localStorage.getItem('fe_theme');
+    return saved === 'light' ? 'light' : 'dark';
+  });
   const [isLoading, setIsLoading] = useState(true);
 
   const [db, setDb] = useState<UserDb>(() => openUserDb(activeUserId));
@@ -40,21 +43,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [goal, setGoal] = useState<GoalRecord | null>(null);
   const [preferences, setPreferences] = useState<PreferenceRecord | null>(null);
 
-  // Cargar y asegurar seed inicial para el usuario
+  // Cargar y garantizar siempre un perfil válido para evitar fallos silenciosos al guardar
   const loadUser = async (userId: string) => {
     setIsLoading(true);
     try {
       const userDb = openUserDb(userId);
       setDb(userDb);
-      await seedDemoUser(userId);
 
-      const p = await userDb.profiles.get(userId);
+      try {
+        await seedDemoUser(userId);
+      } catch (seedErr) {
+        console.warn('Aviso durante inicialización de datos semilla (continuando carga de perfil):', seedErr);
+      }
+
+      let p = await userDb.profiles.get(userId);
+      if (!p) {
+        const fallbackDemo = DEMO_USERS.find((d) => d.id === userId) ?? DEMO_USERS[0]!;
+        const now = new Date().toISOString();
+        p = {
+          id: userId,
+          userId,
+          firstName: fallbackDemo.firstName,
+          lastName: fallbackDemo.lastName,
+          birthDate: fallbackDemo.birthDate,
+          sex: fallbackDemo.sex,
+          heightCm: fallbackDemo.heightCm,
+          initialWeightKg: fallbackDemo.initialWeightKg,
+          level: fallbackDemo.level,
+          trainingDaysPerWeek: fallbackDemo.trainingDaysPerWeek,
+          dailyActivity: fallbackDemo.dailyActivity,
+          avgSleepHours: fallbackDemo.avgSleepHours,
+          avgDailySteps: fallbackDemo.avgDailySteps,
+          bmrMethod: 'mifflin_st_jeor',
+          role: 'user',
+          onboardingCompleted: true,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+          version: 1,
+        };
+        await userDb.profiles.put(p);
+      }
+
       const g = (await userDb.goals.toArray()).find((x) => x.active && !x.deletedAt) || null;
       const pref = (await userDb.preferences.toArray())[0] || null;
 
-      setProfile(p || null);
-      setGoal(g || null);
-      setPreferences(pref || null);
+      setProfile(p);
+      setGoal(g);
+      setPreferences(pref);
     } catch (err) {
       console.error('Error cargando datos de usuario:', err);
     } finally {
@@ -68,6 +104,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [activeUserId]);
 
   useEffect(() => {
+    localStorage.setItem('fe_theme', theme);
     if (theme === 'dark') {
       document.documentElement.classList.add('dark');
     } else {
@@ -79,8 +116,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveUserIdState(id);
   };
 
+  const setTheme = (t: 'dark' | 'light') => {
+    setThemeState(t);
+  };
+
   const toggleTheme = () => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+    setThemeState((prev) => (prev === 'dark' ? 'light' : 'dark'));
   };
 
   const refreshData = async () => {

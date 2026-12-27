@@ -197,11 +197,11 @@ export const TacticalTimerScreen: React.FC = () => {
 
       {/* ================= VISTA INTERVAL / TABATA ================= */}
       {mode === 'interval' && (
-        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 md:p-8 text-center shadow-2xl relative overflow-hidden">
+        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-4 sm:p-6 md:p-8 text-center shadow-2xl relative overflow-hidden">
           {/* Banner de fase */}
-          <div className="flex items-center justify-between mb-4 border-b border-slate-800/80 pb-3">
-            <span className="text-xs uppercase tracking-widest font-mono text-emerald-400 font-bold">
-              TABATA PROTOCOL // RONDA {currentRound} DE {rounds}
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4 border-b border-slate-800/80 pb-3">
+            <span className="text-[11px] sm:text-xs uppercase tracking-widest font-mono text-emerald-400 font-bold">
+              TABATA // RONDA {currentRound} DE {rounds}
             </span>
             <span
               className={`text-xs px-2.5 py-1 rounded-md font-bold uppercase ${
@@ -231,7 +231,7 @@ export const TacticalTimerScreen: React.FC = () => {
           </div>
 
           {/* Controles */}
-          <div className="flex justify-center gap-3">
+          <div className="flex flex-wrap justify-center gap-2.5">
             {phase === 'idle' || phase === 'finished' ? (
               <button
                 onClick={startInterval}

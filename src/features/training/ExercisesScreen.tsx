@@ -76,11 +76,11 @@ export const ExercisesScreen: React.FC = () => {
           Consulta la técnica correcta, errores comunes y biomecánica tanto para máquinas de gimnasio como para calistenia militar sin equipamiento.
         </p>
 
-        {/* Pestañas de categoría de ejercicios y suplementación */}
-        <div className="flex flex-wrap gap-2 mt-5">
+        {/* Pestañas de categoría de ejercicios y suplementación (Deslizables en móvil) */}
+        <div className="flex overflow-x-auto no-scrollbar sm:flex-wrap gap-2 mt-5 pb-1 -mx-1 px-1 sm:mx-0 sm:px-0">
           <button
             onClick={() => setActiveCatalog('machines')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap flex-shrink-0 ${
               activeCatalog === 'machines'
                 ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20'
                 : 'bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-750'
@@ -92,7 +92,7 @@ export const ExercisesScreen: React.FC = () => {
 
           <button
             onClick={() => setActiveCatalog('calisthenics')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap flex-shrink-0 ${
               activeCatalog === 'calisthenics'
                 ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20'
                 : 'bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-750'
@@ -104,7 +104,7 @@ export const ExercisesScreen: React.FC = () => {
 
           <button
             onClick={() => setActiveCatalog('dumbbells')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap flex-shrink-0 ${
               activeCatalog === 'dumbbells'
                 ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20'
                 : 'bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-750'
@@ -116,7 +116,7 @@ export const ExercisesScreen: React.FC = () => {
 
           <button
             onClick={() => setActiveCatalog('kettlebell')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap flex-shrink-0 ${
               activeCatalog === 'kettlebell'
                 ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20'
                 : 'bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-750'
@@ -128,7 +128,7 @@ export const ExercisesScreen: React.FC = () => {
 
           <button
             onClick={() => setActiveCatalog('bands')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap flex-shrink-0 ${
               activeCatalog === 'bands'
                 ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20'
                 : 'bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-750'
@@ -140,7 +140,7 @@ export const ExercisesScreen: React.FC = () => {
 
           <button
             onClick={() => setActiveCatalog('supplements')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap flex-shrink-0 ${
               activeCatalog === 'supplements'
                 ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20'
                 : 'bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-750'
@@ -152,7 +152,7 @@ export const ExercisesScreen: React.FC = () => {
 
           <button
             onClick={() => setActiveCatalog('all')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap flex-shrink-0 ${
               activeCatalog === 'all'
                 ? 'bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/20'
                 : 'bg-slate-800 text-slate-300 hover:text-white hover:bg-slate-750'
@@ -310,8 +310,8 @@ export const ExercisesScreen: React.FC = () => {
 
       {/* Modal de Suplemento */}
       {selectedSupplement && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-emerald-500/30 rounded-2xl max-w-lg w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+        <div className="fe-modal-backdrop">
+          <div className="fe-modal-panel bg-slate-900 border border-emerald-500/30 max-w-lg p-5 sm:p-6 space-y-4 shadow-2xl">
             <div className="flex justify-between items-start">
               <div>
                 <span className="text-[10px] uppercase font-bold text-emerald-400 tracking-wider">
@@ -374,8 +374,8 @@ export const ExercisesScreen: React.FC = () => {
 
       {/* 4. Modal Detallado de Técnica y Errores */}
       {selectedDetailExercise && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-lg w-full p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+        <div className="fe-modal-backdrop">
+          <div className="fe-modal-panel bg-slate-900 border border-slate-800 max-w-lg p-5 sm:p-6 space-y-5 shadow-2xl">
             <div className="flex justify-between items-start">
               <div>
                 <span className="text-[10px] uppercase font-bold text-emerald-400 tracking-wider">
